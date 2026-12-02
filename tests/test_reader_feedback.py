@@ -1,6 +1,6 @@
 """Changes asked for by khipumaq's readers: yanantin (describe
-should name the opt-in labels it can't open, 2026-11-09) and an AI using khipumaq
-whose feedback Tony shared on 2026-12-02 (why a hit came back, a little
+should name the opt-in labels it can't open, 2026-11-09) and ChatGPT using khipumaq
+through Codex 0.173 on wam-nuc, shared by Tony 2026-12-02 (why a hit came back, a little
 surrounding conversation, and paging)."""
 from uuid import uuid4
 
