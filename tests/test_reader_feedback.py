@@ -83,3 +83,58 @@ def test_recall_with_context_returns_the_exchanges_before_it_each_with_its_key(s
     assert [b["key"] for b in got["before"]] == [eps[1]["_key"], eps[2]["_key"]]
     assert got["before"][0]["user_message"] == "u1"
     assert "before" not in recall(get_database(), eps[3]["_key"])
+
+
+# From tupay (2026-12-02): a plain search skips the opt-in archives silently,
+# and two replies to one prompt take two of the ten slots.
+
+def test_a_search_that_cannot_reach_the_opt_in_archives_counts_what_they_hold(isolated_database):
+    from khipumaq.db import get_database
+    db, _ = isolated_database
+    ensure_chat_index(db)
+    w = _word()
+    chat = db.collection(index.CHAT)
+    keys = [chat.insert({"experiment_label": "chatgpt-chat", "ts": "2023-01-30T10:00:00Z", "response": f"{w} idea"})["_key"]
+            for _ in range(2)]
+    try:
+        result = search(get_database(), w)
+        assert result["searched"]["opt_in_matches"]["chatgpt-chat"] == 2
+        assert result["hits"] == []
+        assert "opt_in_matches" not in search(get_database(), w, scope="chatgpt-chat")["searched"]
+    finally:
+        for k in keys:
+            chat.delete(k)
+
+
+def test_replies_to_one_prompt_are_one_hit_naming_the_others(stored_episode):
+    from khipumaq.db import get_database
+    w, session = _word(), f"s-{uuid4()}"
+    first = stored_episode(session_id=session, user_ts="2026-12-02T19:25:19Z", ts="2026-12-02T19:25:36Z",
+                           user_message=f"prompt {w}", response="first reply", experiment_label="t")
+    second = stored_episode(session_id=session, user_ts="2026-12-02T19:25:19Z", ts="2026-12-02T19:25:52Z",
+                            user_message=f"prompt {w}", response="second reply", experiment_label="t")
+    other = stored_episode(session_id=f"s-{uuid4()}", user_ts="2026-12-01T00:00:00Z", ts="2026-12-01T00:00:01Z",
+                           user_message=f"another {w}", response="reply", experiment_label="t")
+    result = search(get_database(), w, scope="t", limit=10)
+    keys = [h["key"] for h in result["hits"]]
+    assert len(keys) == 2 and other["_key"] in keys
+    merged = next(h for h in result["hits"] if h["key"] in (first["_key"], second["_key"]))
+    assert set(merged["same_prompt_keys"]) | {merged["key"]} == {first["_key"], second["_key"]}
+    assert result["total"] == 3  # total still counts episodes
+
+
+def test_next_offset_continues_after_collapsed_replies_without_repeating(stored_episode):
+    from khipumaq.db import get_database
+    w = _word()
+    for n in range(3):
+        session = f"s-{uuid4()}"
+        for r in range(2):
+            stored_episode(session_id=session, user_ts=f"2026-12-0{n+1}T00:00:00Z", ts=f"2026-12-0{n+1}T00:00:0{r+1}Z",
+                           user_message=f"{w} " * (3 - n), response=f"reply {r}", experiment_label="t")
+    db = get_database()
+    page1 = search(db, w, scope="t", limit=2)
+    page2 = search(db, w, scope="t", limit=2, offset=page1["searched"]["next_offset"])
+    shown = [h["key"] for h in page1["hits"] + page2["hits"]]
+    shown += [k for h in page1["hits"] + page2["hits"] for k in h["same_prompt_keys"]]
+    assert len(page1["hits"]) == 2 and len(page2["hits"]) == 1
+    assert len(shown) == len(set(shown)) == 6

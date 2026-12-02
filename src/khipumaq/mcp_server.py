@@ -89,9 +89,12 @@ def search(
     `experiment_label`, `source_file`, and a 200-char snippet; pass `key` to
     `recall` for the whole episode. Each hit's `matched_terms` says which
     query words it holds; `match="all"` returns only episodes holding every
-    word. `offset` continues the same search past the first page, and every
-    page carries `searched`: the scope, window and labels it could not reach,
-    i.e. what a fruitless search ruled out."""
+    word. Replies to one prompt in one session are one hit; the others are in
+    `same_prompt_keys`. `offset` continues the same search (use
+    `searched.next_offset`), and every page carries `searched`: the scope,
+    window and labels it could not reach, with `opt_in_matches` counting how
+    many episodes in each opt-in archive would have matched, i.e. what a
+    fruitless search ruled out and where else to look."""
     history.client = _client_info(ctx)
     result, elapsed = timed(_search, get_database(), query, scope=scope, limit=limit, since=since, until=until,
                             match=match, offset=offset)

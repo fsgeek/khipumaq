@@ -28,7 +28,8 @@ def test_search_declares_what_it_searched_and_what_it_left_out():
     result = search(db, "nothing will match this zzqqxx", since="2026-01-01", until="2026-02-01")
     assert result["searched"] == {"scope": "all", "since": "2026-01-01", "until": "2026-02-01",
                                   "excluded_labels": sorted(OPT_IN_LABELS),
-                                  "match": "any", "offset": 0, "ignored_terms": []}
+                                  "match": "any", "offset": 0, "ignored_terms": [], "next_offset": 0,
+                                  "opt_in_matches": dict.fromkeys(sorted(OPT_IN_LABELS), 0)}
 
 
 def test_an_opt_in_search_excludes_nothing_and_says_so():

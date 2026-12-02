@@ -171,7 +171,8 @@ def test_an_opt_in_scope_on_a_store_that_never_imported_chats_finds_nothing_inst
         for scope in OPT_IN_LABELS:
             assert search(db, "anything at all", scope=scope) == {
                 "total": 0, "total_all": 0, "hits": [],
-                "searched": {"scope": scope, "since": None, "until": None, "excluded_labels": [], "match": "any", "offset": 0, "ignored_terms": []}}
+                "searched": {"scope": scope, "since": None, "until": None, "excluded_labels": [], "match": "any", "offset": 0, "ignored_terms": [],
+                             "next_offset": 0}}
     finally:
         ensure_chat_index(db)
 
@@ -188,7 +189,7 @@ def test_total_all_is_zero_when_analyzer_drops_every_token(search_view, query):
     assert search(db, query, view=view) == {
         "total": 0, "total_all": 0, "hits": [],
         "searched": {"scope": "all", "since": None, "until": None, "excluded_labels": sorted(OPT_IN_LABELS),
-                     "match": "any", "offset": 0, "ignored_terms": query.split()}}
+                     "match": "any", "offset": 0, "ignored_terms": query.split(), "next_offset": 0}}
 
 
 def test_repeated_query_words_do_not_change_total_all(search_view):

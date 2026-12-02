@@ -16,15 +16,43 @@ FOR doc IN @@view
   __SINCE_FILTER__
   __UNTIL_FILTER__
   LET score = BM25(doc)
-  SORT score DESC
+  COLLECT prompt = (doc.session_id != null AND doc.user_ts != null)
+                     ? CONCAT(doc.session_id, "|", doc.user_ts) : doc._id
+    AGGREGATE best = MAX(score)
+    INTO members = {id: doc._id, k: doc._key, s: score}
+  SORT best DESC
   LIMIT @offset, @limit
+  LET ranked = (FOR m IN members SORT m.s DESC RETURN m)
+  LET doc = DOCUMENT(ranked[0].id)
   LET matched = INTERSECTION(TOKENS(@q, @analyzer), TOKENS(
     CONCAT_SEPARATOR(" ", doc.user_message, doc.response, doc.state_text), @analyzer))
-  RETURN { _key: doc._key, cycle: doc.cycle, score: score, matched: matched,
+  RETURN { _key: doc._key, cycle: doc.cycle, score: best, matched: matched,
+           same_prompt_keys: SLICE(ranked[*].k, 1),
            ts: doc.ts, experiment_label: doc.experiment_label,
            source_file: doc.source_file,
            user_message: doc.user_message, response: doc.response,
            state_text: doc.state_text }
+"""
+
+_COUNT_MATCHES = """
+FOR doc IN @@view
+  SEARCH ANALYZER(__MATCH__, @analyzer)
+  OPTIONS { waitForSync: true }
+  __SCOPE_FILTER__
+  __SINCE_FILTER__
+  __UNTIL_FILTER__
+  COLLECT WITH COUNT INTO n
+  RETURN n
+"""
+
+_OPT_IN_MATCHES = """
+FOR doc IN @@view
+  SEARCH ANALYZER(__MATCH__, @analyzer)
+  OPTIONS { waitForSync: true }
+  __SINCE_FILTER__
+  __UNTIL_FILTER__
+  COLLECT label = doc.experiment_label WITH COUNT INTO n
+  RETURN [label, n]
 """
 
 _COUNT_ALL = """
@@ -134,19 +162,23 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
     if scope in OPT_IN_LABELS and view == VIEW:
         view = CHAT_VIEW
         if view not in [v["name"] for v in db.views()]:  # a store that never imported chats
-            return {"total": 0, "total_all": 0, "hits": [], "searched": _searched(scope, since, until, match, offset)}
+            return {"total": 0, "total_all": 0, "hits": [],
+                    "searched": {**_searched(scope, since, until, match, offset), "next_offset": offset}}
     stems = _word_stems(db, query)
     searched = _searched(scope, since, until, match, offset, [w for w, t in stems.items() if not t])
     bind_vars = {"@view": view, "q": query, "analyzer": ANALYZER, "limit": limit, "offset": offset}
     if match == "all":
         tokens = list(dict.fromkeys(t for ts in stems.values() for t in ts))
         if not tokens:
-            return {"total": 0, "total_all": 0, "hits": [], "searched": searched}
+            return {"total": 0, "total_all": 0, "hits": [], "searched": {**searched, "next_offset": offset}}
         condition = _all_tokens(tokens, bind_vars)
     else:
         condition = _ANY_TOKENS
     aql = _with_filters(_AQL.replace("__MATCH__", condition), bind_vars, scope, since, until)
-    cursor = db.aql.execute(aql, bind_vars=bind_vars, full_count=True)
+    cursor = db.aql.execute(aql, bind_vars=bind_vars)
+    count_vars = _condition_vars(condition, bind_vars) | {"@view": view}
+    total = next(db.aql.execute(_with_filters(_COUNT_MATCHES.replace("__MATCH__", condition), count_vars,
+                                              scope, since, until), bind_vars=count_vars))
     hits = []
     for doc in cursor:
         field = _matched_field(doc, query)
@@ -163,13 +195,46 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
                 "source_file": doc.get("source_file"),
                 "matched_field": field,
                 "matched_terms": [w for w, t in stems.items() if t and set(t) <= set(doc["matched"])],
+                # Other replies to the same prompt in the same session: one hit
+                # per prompt, the rest still reachable by recall.
+                "same_prompt_keys": doc["same_prompt_keys"],
                 "snippet": snippet,
             }
         )
-    return {"total": cursor.statistics()["fullCount"],
+    searched["next_offset"] = offset + len(hits)
+    if searched["excluded_labels"] and view == VIEW:
+        searched["opt_in_matches"] = _opt_in_matches(db, condition, bind_vars, since, until)
+    return {"total": total,
             "total_all": _count_all(db, query, view, scope, since, until),
             "hits": hits,
             "searched": searched}
+
+
+def _condition_vars(condition, bind_vars):
+    """The bind variables a match condition uses (AQL rejects unused ones)."""
+    return {"analyzer": bind_vars["analyzer"]} | {
+        k: v for k, v in bind_vars.items() if k != "analyzer" and not k.startswith("@") and f"@{k}" in condition}
+
+
+def _opt_in_matches(db, condition, bind_vars, since, until):
+    """How many episodes in each opt-in archive this search would have
+    matched: counts only, nothing read (tupay, 2026-12-02: a plain search
+    skipped chatgpt-chat silently, where the idea it was tracing came from)."""
+    counts = dict.fromkeys(sorted(OPT_IN_LABELS), 0)
+    if CHAT_VIEW not in [v["name"] for v in db.views()]:
+        return counts
+    aql = _OPT_IN_MATCHES.replace("__MATCH__", condition)
+    vars_ = _condition_vars(condition, bind_vars) | {"@view": CHAT_VIEW}
+    for marker, name, value in (("__SINCE_FILTER__", "since", since), ("__UNTIL_FILTER__", "until", until)):
+        if value is None:
+            aql = aql.replace(f"  {marker}\n", "")
+        else:
+            aql = aql.replace(marker, f"FILTER doc.ts {'>=' if name == 'since' else '<'} @{name}")
+            vars_[name] = value
+    for label, n in db.aql.execute(aql, bind_vars=vars_):
+        if label in counts:
+            counts[label] = n
+    return counts
 
 
 def _with_filters(aql, bind_vars, scope, since, until):
