@@ -34,6 +34,7 @@ LEGACY_MCP_NAME = "llm-memory"
 # Stop fires after every turn, so a session is in the store while it runs and
 # a paired session (Claude and Codex in one directory) can read it.
 CODEX_EVENTS = ("SessionEnd", "SubagentStop", "Stop")
+CODEX_OPTIONAL = ("Stop",)  # older Codex builds have no Stop hook; install goes on without it
 CLAUDE_EVENTS = ("SessionEnd", "Stop")
 _OURS = ("khipumaq ingest claude-session", "khipumaq codex-hook", "khipumaq claude-hook")
 _LEGACY = ("llm_memory.ingest", "codex-hook-ingest")
@@ -255,6 +256,14 @@ def _set_trust(text, key, digest=None):
     return text
 
 
+def _codex_event(hook):
+    """A listed hook's event, normalized ("SessionEnd" -> "sessionend"): from
+    `eventName`, or for builds that don't report it, from the key
+    ("<hooks.json>:session_end:0:0")."""
+    name = hook.get("eventName") or (hook.get("key", "").split(":")[-3:-2] or [""])[0]
+    return name.replace("_", "").lower()
+
+
 def install_codex(home, codex_bin):
     """Write our hooks, then persist trust for them the way Codex's own TUI does,
     so they also run for non-interactive `codex exec` sessions."""
@@ -267,8 +276,16 @@ def install_codex(home, codex_bin):
     _write_json(hooks_path, doc)
 
     ours = [h for h in _hooks_list(codex_bin, home) if h["command"] == command]
-    if len(ours) != len(CODEX_EVENTS):
-        raise RuntimeError(f"expected {len(CODEX_EVENTS)} khipumaq hooks in hooks/list, saw {len(ours)}")
+    listed = {_codex_event(h) for h in ours}
+    missing = [e for e in CODEX_EVENTS if e.lower() not in listed]
+    if [e for e in missing if e not in CODEX_OPTIONAL] or not ours:
+        raise RuntimeError(f"expected khipumaq hooks for {', '.join(CODEX_EVENTS)} in hooks/list, "
+                           f"missing {', '.join(missing) or 'all'}")
+    if missing:
+        _strip_hooks(doc, missing)
+        _write_json(hooks_path, doc)
+        print(f"khipumaq: this Codex has no {', '.join(missing)} hook; its sessions are ingested when they "
+              f"end, not after every turn.", file=sys.stderr)
     config = home / "config.toml"
     text = config.read_text() if config.exists() else ""
     for hook in ours:

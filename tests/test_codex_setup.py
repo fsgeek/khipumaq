@@ -1,5 +1,6 @@
 """A24: Codex MCP migration preserves unrelated configuration and hook trust."""
 
+import json
 import tomllib
 
 import pytest
@@ -70,18 +71,46 @@ def codex_home(tmp_path, monkeypatch):
     def hooks_list(binary, requested_home):
         assert binary == "test-codex-never-executed"
         assert requested_home == home
+        # As the real `codex app-server` reports them, event names in camelCase.
         return [
             {"command": setup._codex_hook_command(), "key": key,
-             "currentHash": digest}
-            for key, digest in (
-                ("test-session-end", "session-hash"),
-                ("test-subagent-stop", "subagent-hash"),
-                ("test-stop", "stop-hash"),
+             "currentHash": digest, "eventName": event}
+            for key, digest, event in (
+                ("test-session-end", "session-hash", "sessionEnd"),
+                ("test-subagent-stop", "subagent-hash", "subagentStop"),
+                ("test-stop", "stop-hash", "stop"),
             )
+            if event in CODEX_SUPPORTS
         ]
 
     monkeypatch.setattr(setup, "_hooks_list", hooks_list)
     return home
+
+
+CODEX_SUPPORTS = {"sessionEnd", "subagentStop", "stop"}
+
+
+def test_a_codex_without_stop_hooks_still_installs_without_the_per_turn_hook(codex_home, monkeypatch, capsys):
+    # Released khipumaq meets older Codex builds: the per-turn Stop hook is a
+    # gain where Codex has it, never a reason for install to fail.
+    monkeypatch.setattr(__name__ + ".CODEX_SUPPORTS", {"sessionEnd", "subagentStop"})
+    text = _install(codex_home)
+    hooks = json.loads((codex_home / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+    assert set(hooks) == {"SessionEnd", "SubagentStop"}
+    assert "test-stop" not in text and "test-session-end" in text
+    assert "Stop" in capsys.readouterr().err
+
+
+def test_events_are_read_from_the_key_when_codex_does_not_report_event_names():
+    assert setup._codex_event({"key": "/h/.codex/hooks.json:session_end:0:0"}) == "sessionend"
+    assert setup._codex_event({"key": "/h/.codex/hooks.json:stop:0:0"}) == "stop"
+    assert setup._codex_event({"eventName": "subagentStop", "key": "x"}) == "subagentstop"
+
+
+def test_a_codex_without_session_end_hooks_still_fails_install(codex_home, monkeypatch):
+    monkeypatch.setattr(__name__ + ".CODEX_SUPPORTS", {"stop"})
+    with pytest.raises(RuntimeError):
+        _install(codex_home)
 
 
 def _install(home):
