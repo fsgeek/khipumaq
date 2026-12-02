@@ -1,0 +1,84 @@
+"""Changes asked for by khipumaq's readers (2026-12-02): yanantin (describe
+should name the opt-in labels it can't open, 2026-11-09) and Claude Desktop
+(why a hit came back, a little surrounding conversation, and paging)."""
+from uuid import uuid4
+
+from khipumaq import index
+from khipumaq.describe import describe, sentence
+from khipumaq.index import ensure_chat_index
+from khipumaq.recall import recall
+from khipumaq.search import search
+
+
+def _word():
+    return "zq" + uuid4().hex[:10]
+
+
+def test_describe_names_each_opt_in_label_with_its_count_and_dates_without_reading_it(isolated_database):
+    db, _ = isolated_database
+    ensure_chat_index(db)
+    chat = db.collection(index.CHAT)
+    keys = [chat.insert({"experiment_label": "chatgpt-chat", "ts": ts, "response": "private"})["_key"]
+            for ts in ("2023-01-30T10:00:00Z", "2023-02-01T10:00:00Z")]
+    try:
+        entry = next(o for o in describe(db)["opt_in"] if o["label"] == "chatgpt-chat")
+        assert entry["opt_in"] is True and entry["count"] >= 2
+        assert entry["oldest"] <= "2023-01-30T10:00:00Z" and "response" not in entry
+    finally:
+        for k in keys:
+            chat.delete(k)
+
+
+def test_the_startup_sentence_says_the_opt_in_archives_exist_and_how_to_reach_them():
+    stats = {"episodes": 10, "newest": "2026-12-02T00:00:00Z", "oldest": "2025-09-19T00:00:00Z",
+             "labels": [{"label": "p", "count": 10}], "hosts": [{"host": "h", "count": 10}],
+             "opt_in": [{"label": "chatgpt-chat", "opt_in": True, "count": 5, "oldest": "2023-01-30T00:00:00Z",
+                         "newest": "2025-12-26T00:00:00Z"}]}
+    text = sentence(stats, now=__import__("datetime").datetime(2026, 12, 2, tzinfo=__import__("datetime").UTC))
+    assert "`chatgpt-chat`" in text and "2023-01-30" in text and "scope" in text
+
+
+def test_each_hit_says_which_query_words_it_matched_and_ignored_words_are_declared(stored_episode):
+    a, b = _word(), _word()
+    both = stored_episode(response=f"{a} and {b} together", experiment_label="t", ts="2026-01-01T00:00:00Z")
+    one = stored_episode(response=f"only {b}s here", experiment_label="t", ts="2026-01-01T00:00:00Z")
+    result = search(__import__("khipumaq.db", fromlist=["get_database"]).get_database(), f"{a} {b} ---", scope="t")
+    hits = {h["key"]: h for h in result["hits"]}
+    assert hits[both["_key"]]["matched_terms"] == [a, b]
+    assert hits[one["_key"]]["matched_terms"] == [b]  # matched through stemming ("…s")
+    assert result["searched"]["ignored_terms"] == ["---"]  # text_en keeps stopwords; it drops tokenless words
+
+
+def test_match_all_returns_only_episodes_holding_every_word(stored_episode):
+    from khipumaq.db import get_database
+    a, b = _word(), _word()
+    both = stored_episode(response=f"{a} {b}", experiment_label="t", ts="2026-01-01T00:00:00Z")
+    stored_episode(response=f"{b} alone", experiment_label="t", ts="2026-01-01T00:00:00Z")
+    result = search(get_database(), f"{a} {b}", scope="t", match="all")
+    assert [h["key"] for h in result["hits"]] == [both["_key"]]
+    assert result["total"] == 1 and result["searched"]["match"] == "all"
+
+
+def test_offset_continues_the_same_search_and_each_page_declares_its_scope(stored_episode):
+    from khipumaq.db import get_database
+    w = _word()
+    for n in range(3):
+        stored_episode(response=" ".join([w] * (3 - n)) + f" filler {n}", experiment_label="t",
+                       ts="2026-01-01T00:00:00Z")
+    db = get_database()
+    first = search(db, w, scope="t", limit=2)
+    second = search(db, w, scope="t", limit=2, offset=2)
+    assert len(first["hits"]) == 2 and len(second["hits"]) == 1
+    assert not {h["key"] for h in first["hits"]} & {h["key"] for h in second["hits"]}
+    assert second["searched"]["offset"] == 2 and second["searched"]["scope"] == "t"
+
+
+def test_recall_with_context_returns_the_exchanges_before_it_each_with_its_key(stored_episode):
+    from khipumaq.db import get_database
+    session = f"s-{uuid4()}"
+    eps = [stored_episode(session_id=session, ts=f"2026-01-01T00:00:0{i}Z", user_message=f"u{i}",
+                          response=f"r{i}", experiment_label="t") for i in range(4)]
+    got = recall(get_database(), eps[3]["_key"], context=2)
+    assert [b["key"] for b in got["before"]] == [eps[1]["_key"], eps[2]["_key"]]
+    assert got["before"][0]["user_message"] == "u1"
+    assert "before" not in recall(get_database(), eps[3]["_key"])

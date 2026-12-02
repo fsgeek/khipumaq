@@ -227,6 +227,9 @@ def test_instructions_passes_person_to_sentence():
     class FakeDb:
         aql = FakeAql()
 
+        def has_collection(self, name):  # no opt-in archive in this fake store
+            return False
+
     result = instructions(
         FakeDb(),
         now=datetime(2026, 9, 3, 12, 30, tzinfo=UTC),
@@ -292,6 +295,7 @@ def test_mcp_exposes_describe_tool_and_returns_the_census():
         "episodes",
         "newest",
         "oldest",
+        "opt_in",
         "labels",
         "hosts",
     }

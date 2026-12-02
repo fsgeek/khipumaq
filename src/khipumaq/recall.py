@@ -14,7 +14,15 @@ RETURN {
 """
 
 
-def recall(db, key):
+_BEFORE = """
+FOR e IN @@col FILTER e.session_id == @session AND e.ts < @ts SORT e.ts DESC LIMIT @n
+  RETURN {key: e._key, ts: e.ts,
+          user_message: SUBSTRING(e.user_message, 0, 200),
+          response: SUBSTRING(e.response, 0, 200)}
+"""
+
+
+def recall(db, key, context=0):
     """Return one episode IN FULL by its `_key`, or None if absent. This is the
     second half of the reach: `search` ranks and hands back a 200-char snippet
     plus the episode's `key`; `recall(db, key)` fetches that whole episode so the
@@ -35,4 +43,9 @@ def recall(db, key):
     if episode is not None and episode.get("session_id") and episode.get("ts"):
         episode["then"] = next(db.aql.execute(_THEN, bind_vars={
             "@col": collection, "session": episode["session_id"], "ts": episode["ts"], "n": THEN}))
+        if context > 0:
+            # The exchange before often holds the user's own words that the
+            # recalled reply answers (Claude Desktop, 2026-12-02).
+            episode["before"] = list(reversed(list(db.aql.execute(_BEFORE, bind_vars={
+                "@col": collection, "session": episode["session_id"], "ts": episode["ts"], "n": context}))))
     return episode

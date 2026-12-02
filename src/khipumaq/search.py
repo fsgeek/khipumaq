@@ -2,12 +2,14 @@ import re
 
 from khipumaq.index import ANALYZER, CHAT_VIEW, OPT_IN_LABELS, VIEW
 
+_ANY_TOKENS = """doc.user_message IN TOKENS(@q, @analyzer) OR
+    doc.response     IN TOKENS(@q, @analyzer) OR
+    doc.state_text   IN TOKENS(@q, @analyzer)"""
+
 _AQL = """
 FOR doc IN @@view
   SEARCH ANALYZER(
-    doc.user_message IN TOKENS(@q, @analyzer) OR
-    doc.response     IN TOKENS(@q, @analyzer) OR
-    doc.state_text   IN TOKENS(@q, @analyzer),
+    __MATCH__,
     @analyzer)
   OPTIONS { waitForSync: true }
   __SCOPE_FILTER__
@@ -15,8 +17,10 @@ FOR doc IN @@view
   __UNTIL_FILTER__
   LET score = BM25(doc)
   SORT score DESC
-  LIMIT @limit
-  RETURN { _key: doc._key, cycle: doc.cycle, score: score,
+  LIMIT @offset, @limit
+  LET matched = INTERSECTION(TOKENS(@q, @analyzer), TOKENS(
+    CONCAT_SEPARATOR(" ", doc.user_message, doc.response, doc.state_text), @analyzer))
+  RETURN { _key: doc._key, cycle: doc.cycle, score: score, matched: matched,
            ts: doc.ts, experiment_label: doc.experiment_label,
            source_file: doc.source_file,
            user_message: doc.user_message, response: doc.response,
@@ -91,14 +95,25 @@ def _matched_field(doc, query):
     return max(nonempty)[1] if nonempty else None
 
 
-def _searched(scope, since, until):
-    """What a search covered, returned with its hits: a result that doesn't
-    say where it looked can't say what it missed."""
+def _searched(scope, since, until, match="any", offset=0, ignored=()):
+    """What a search covered, returned with every page of hits: a result that
+    doesn't say where it looked can't say what it missed. `ignored_terms` are
+    query words the analyzer turns into no tokens (punctuation such as "---";
+    text_en keeps stopwords): no hit can match them."""
     excluded = [] if scope in OPT_IN_LABELS else sorted(OPT_IN_LABELS)
-    return {"scope": scope, "since": since, "until": until, "excluded_labels": excluded}
+    return {"scope": scope, "since": since, "until": until, "excluded_labels": excluded,
+            "match": match, "offset": offset, "ignored_terms": list(ignored)}
 
 
-def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None):
+def _word_stems(db, query):
+    """Each distinct query word and the analyzer tokens it becomes."""
+    words = list(dict.fromkeys(query.split()))
+    stems = next(db.aql.execute("RETURN (FOR w IN @w RETURN TOKENS(w, @a))",
+                                bind_vars={"w": words, "a": ANALYZER})) if words else []
+    return dict(zip(words, stems))
+
+
+def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, match="any", offset=0):
     """Search an ArangoSearch view with BM25 ranking. Defaults to the
     conversation-inclusive view (user_message + response + state_text); `view`
     can target another (e.g. a state-only view for controlled comparison).
@@ -113,13 +128,24 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None):
     many episodes matched before LIMIT, so a caller can see it is looking at
     ten of eight thousand and narrow, rather than mistake the page for the
     answer (amendment A7). `total_all` counts only episodes holding every
-    query word (A26)."""
+    query word (A26). `match="all"` returns only those. `offset` continues the
+    same search past the first page. Each hit's `matched_terms` are the query
+    words it holds, by the same analyzer the engine matched with."""
     if scope in OPT_IN_LABELS and view == VIEW:
         view = CHAT_VIEW
         if view not in [v["name"] for v in db.views()]:  # a store that never imported chats
-            return {"total": 0, "total_all": 0, "hits": [], "searched": _searched(scope, since, until)}
-    bind_vars = {"@view": view, "q": query, "analyzer": ANALYZER, "limit": limit}
-    aql = _with_filters(_AQL, bind_vars, scope, since, until)
+            return {"total": 0, "total_all": 0, "hits": [], "searched": _searched(scope, since, until, match, offset)}
+    stems = _word_stems(db, query)
+    searched = _searched(scope, since, until, match, offset, [w for w, t in stems.items() if not t])
+    bind_vars = {"@view": view, "q": query, "analyzer": ANALYZER, "limit": limit, "offset": offset}
+    if match == "all":
+        tokens = list(dict.fromkeys(t for ts in stems.values() for t in ts))
+        if not tokens:
+            return {"total": 0, "total_all": 0, "hits": [], "searched": searched}
+        condition = _all_tokens(tokens, bind_vars)
+    else:
+        condition = _ANY_TOKENS
+    aql = _with_filters(_AQL.replace("__MATCH__", condition), bind_vars, scope, since, until)
     cursor = db.aql.execute(aql, bind_vars=bind_vars, full_count=True)
     hits = []
     for doc in cursor:
@@ -136,13 +162,14 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None):
                 "experiment_label": doc.get("experiment_label"),
                 "source_file": doc.get("source_file"),
                 "matched_field": field,
+                "matched_terms": [w for w, t in stems.items() if t and set(t) <= set(doc["matched"])],
                 "snippet": snippet,
             }
         )
     return {"total": cursor.statistics()["fullCount"],
             "total_all": _count_all(db, query, view, scope, since, until),
             "hits": hits,
-            "searched": _searched(scope, since, until)}
+            "searched": searched}
 
 
 def _with_filters(aql, bind_vars, scope, since, until):
@@ -164,6 +191,15 @@ def _with_filters(aql, bind_vars, scope, since, until):
     return aql
 
 
+def _all_tokens(tokens, bind_vars):
+    """The SEARCH condition for "every token, each in any field"."""
+    clauses = []
+    for i, token in enumerate(tokens):
+        bind_vars[f"t{i}"] = token
+        clauses.append("(" + " OR ".join(f"doc.{f} == @t{i}" for f in _FIELDS) + ")")
+    return " AND ".join(clauses)
+
+
 def _count_all(db, query, view, scope, since, until):
     """How many episodes hold every word of the query, each in any field
     (A26). `total` counts episodes holding any word, so for the usual query,
@@ -175,9 +211,5 @@ def _count_all(db, query, view, scope, since, until):
     if not tokens:
         return 0
     bind_vars = {"@view": view, "analyzer": ANALYZER}
-    clauses = []
-    for i, token in enumerate(tokens):
-        bind_vars[f"t{i}"] = token
-        clauses.append("(" + " OR ".join(f"doc.{f} == @t{i}" for f in _FIELDS) + ")")
-    aql = _with_filters(_COUNT_ALL.replace("__ALL_TOKENS__", " AND ".join(clauses)), bind_vars, scope, since, until)
+    aql = _with_filters(_COUNT_ALL.replace("__ALL_TOKENS__", _all_tokens(tokens, bind_vars)), bind_vars, scope, since, until)
     return next(db.aql.execute(aql, bind_vars=bind_vars))

@@ -68,6 +68,8 @@ def search(
     limit: int = 10,
     since: str | None = None,
     until: str | None = None,
+    match: str = "any",
+    offset: int = 0,
     ctx: Context | None = None,
 ) -> dict:
     """Search every prior session's turns: the user's own words and the
@@ -85,9 +87,14 @@ def search(
     `scope` or `since` rather than trust the top ten, and if it is 0, the
     words never met in one turn, so try fewer. Hits carry `key`, `score`, `ts`,
     `experiment_label`, `source_file`, and a 200-char snippet; pass `key` to
-    `recall` for the whole episode."""
+    `recall` for the whole episode. Each hit's `matched_terms` says which
+    query words it holds; `match="all"` returns only episodes holding every
+    word. `offset` continues the same search past the first page, and every
+    page carries `searched`: the scope, window and labels it could not reach,
+    i.e. what a fruitless search ruled out."""
     history.client = _client_info(ctx)
-    result, elapsed = timed(_search, get_database(), query, scope=scope, limit=limit, since=since, until=until)
+    result, elapsed = timed(_search, get_database(), query, scope=scope, limit=limit, since=since, until=until,
+                            match=match, offset=offset)
     history.search(query=query, scope=scope, since=since, until=until, limit=limit, result=result, elapsed=elapsed)
     emit_search_event(
         query=query,
@@ -102,15 +109,17 @@ def search(
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
-def recall(key: str, ctx: Context | None = None) -> dict | None:
+def recall(key: str, context: int = 0, ctx: Context | None = None) -> dict | None:
     """Read one episode in full by the `key` from a search hit: the user's
     message, the assistant's whole response, timestamp, model, project label,
     host, and source file. Null if no episode has that key. `then` shows what
     the same session said next (`turns`, and `more` for the rest): read it
     before relying on a claim, because sessions often correct themselves
-    minutes later without the earlier turn saying so."""
+    minutes later without the earlier turn saying so. `context=N` adds
+    `before`: the N exchanges that preceded it in the same session, each with
+    its own `key`, often where the user's own words are."""
     history.client = _client_info(ctx)
-    episode = _recall(get_database(), key)
+    episode = _recall(get_database(), key, context=context)
     emit_recall_event(key=key, found=episode is not None)
     history.recall(key=key, found=episode is not None)
     return episode

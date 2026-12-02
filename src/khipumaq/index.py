@@ -11,7 +11,7 @@ CHAT_VIEW = "episodes_chat_search"
 OPT_IN_LABELS = ("claude-ai-chat", "chatgpt-chat")
 # The fix: index conversation (both sides) AND flattened state — not state alone.
 INDEXED_FIELDS = ["user_message", "response", "state_text"]
-ANALYZER = "text_en"  # built-in: tokenize, lowercase, stem, stopwords -> BM25
+ANALYZER = "text_en"  # built-in: tokenize, lowercase, stem (no stopword list: "the" is a token) -> BM25
 
 
 def _view_properties(collection=None):

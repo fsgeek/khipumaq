@@ -11,7 +11,7 @@ not have teaches the instance to stop searching.
 import os
 from datetime import UTC, datetime
 
-from khipumaq.index import EPISODES
+from khipumaq.index import CHAT, EPISODES, OPT_IN_LABELS
 from khipumaq.ingest import label_from_path
 
 SERVER_NAME = "khipumaq"
@@ -30,10 +30,24 @@ RETURN {episodes: total, newest: newest, oldest: oldest,
 """
 
 
+_OPT_IN_AQL = """
+FOR d IN @@col FILTER d.experiment_label IN @labels
+  COLLECT label = d.experiment_label AGGREGATE count = LENGTH(1), oldest = MIN(d.ts), newest = MAX(d.ts)
+  SORT label
+  RETURN {label, opt_in: true, count, oldest, newest}
+"""
+
+
 def describe(db):
     """Counts by label and host, total, and the oldest/newest episode
     timestamps. Episodes ingested before host capture have host null."""
-    return next(iter(db.aql.execute(_STATS_AQL, bind_vars={"@col": EPISODES})))
+    stats = next(iter(db.aql.execute(_STATS_AQL, bind_vars={"@col": EPISODES})))
+    # The opt-in archives guard reading, not knowing they exist: an instance
+    # told only the default scope's oldest date would say nothing predates it
+    # (yanantin, 2026-11-09: the answer was in chatgpt-chat, from 2023).
+    stats["opt_in"] = list(db.aql.execute(_OPT_IN_AQL, bind_vars={
+        "@col": CHAT, "labels": sorted(OPT_IN_LABELS)})) if db.has_collection(CHAT) else []
+    return stats
 
 
 def project_label(project_dir=None):
@@ -100,6 +114,11 @@ def sentence(stats, label=None, now=None, person="the user"):
         f"because it may already exist; when {person} says \"I don't recall\", "
         f"search()."
     )
+    if stats.get("opt_in"):
+        archives = ", ".join(f"`{o['label']}` ({o['count']:,} episodes, from {(o['oldest'] or '?')[:10]})"
+                             for o in stats["opt_in"])
+        text += (f" It also holds opt-in archives that search() reaches only when one is named as `scope`: "
+                 f"{archives}.")
     return text
 
 

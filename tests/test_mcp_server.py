@@ -152,12 +152,12 @@ def test_legacy_tools_acquire_arango_database_lazily(monkeypatch):
     monkeypatch.setattr(
         mcp_server,
         "_search",
-        lambda db, query, *, scope, limit, since, until: calls.append(
+        lambda db, query, *, scope, limit, since, until, match, offset: calls.append(
             ("search", db, query, scope, limit, since, until)
         )
         or {"total": 1, "hits": [{"key": "search-result"}]},
     )
-    monkeypatch.setattr(mcp_server, "_recall", lambda db, key: (db, key))
+    monkeypatch.setattr(mcp_server, "_recall", lambda db, key, context=0: (db, key))
 
     assert calls == []
     assert mcp_server.search(
@@ -199,7 +199,7 @@ def test_search_tool_emits_a_content_free_completed_event(tmp_path, monkeypatch)
     monkeypatch.setattr(
         mcp_server,
         "_search",
-        lambda db, search_query, *, scope, limit, since, until: search_calls.append(
+        lambda db, search_query, *, scope, limit, since, until, match, offset: search_calls.append(
             (db, search_query, scope, limit, since, until)
         )
         or result,
@@ -252,7 +252,7 @@ def test_recall_tool_emits_a_completed_event(tmp_path, monkeypatch):
     monkeypatch.setattr(
         mcp_server,
         "_recall",
-        lambda db, key: episode if (db, key) == (database, "episode-a") else None,
+        lambda db, key, context=0: episode if (db, key) == (database, "episode-a") else None,
     )
 
     returned = mcp_server.recall("episode-a")
