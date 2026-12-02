@@ -45,7 +45,7 @@ def recall(db, key, context=0):
             "@col": collection, "session": episode["session_id"], "ts": episode["ts"], "n": THEN}))
         if context > 0:
             # The exchange before often holds the user's own words that the
-            # recalled reply answers (Claude Desktop, 2026-12-02).
+            # recalled reply answers (feedback from an AI using khipumaq, shared by Tony, 2026-12-02).
             episode["before"] = list(reversed(list(db.aql.execute(_BEFORE, bind_vars={
                 "@col": collection, "session": episode["session_id"], "ts": episode["ts"], "n": context}))))
     return episode

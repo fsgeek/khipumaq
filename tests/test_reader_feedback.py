@@ -1,6 +1,7 @@
-"""Changes asked for by khipumaq's readers (2026-12-02): yanantin (describe
-should name the opt-in labels it can't open, 2026-11-09) and Claude Desktop
-(why a hit came back, a little surrounding conversation, and paging)."""
+"""Changes asked for by khipumaq's readers: yanantin (describe
+should name the opt-in labels it can't open, 2026-11-09) and an AI using khipumaq
+whose feedback Tony shared on 2026-12-02 (why a hit came back, a little
+surrounding conversation, and paging)."""
 from uuid import uuid4
 
 from khipumaq import index
