@@ -18,20 +18,31 @@ deletes transcripts after about 30 days, so the record does not even wait.
 
 ## What it does
 
-- **Ingests** Claude Code transcripts (including subagents and Cowork tasks)
-  and Codex CLI rollouts into an ArangoDB collection: one episode per
-  assistant turn, paired with the user turn before it, labelled by project,
-  with the host, machine id, and source path it came from.
-- **Stays current** without you: a SessionEnd hook for Claude Code and Codex
-  ingests each session as it closes, and a daily sweep catches anything a hook
-  missed. On WSL the sweep also reads the Windows side (Claude Code, Cowork,
-  Codex on Windows) through `/mnt/c`.
+- **Ingests** Claude Code transcripts (including subagents and Cowork tasks),
+  Codex CLI rollouts, and Grok, Gemini CLI and Antigravity CLI sessions into
+  an ArangoDB collection: one episode per assistant turn, paired with the user
+  turn before it, labelled by project, with the host, machine id, and source
+  path it came from. Every line of every source file is also kept verbatim
+  (`raw`), including token usage.
+- **Imports chat exports** on request: `khipumaq import-claude-ai` (a
+  claude.ai `conversations.json`) and `khipumaq import-chatgpt` (a ChatGPT
+  export, every branch kept). Chats are opt-in: searched only when their
+  label is named as `scope`, and listed by `describe` so a reader knows they
+  exist. Imports only add; nothing stored is replaced.
+- **Stays current** without you: Claude Code and Codex hooks ingest a session
+  after every turn and again when it closes (so two tools working in one
+  directory can read each other), and a daily sweep catches anything a hook
+  missed, including Grok, Gemini CLI and Antigravity. On WSL the sweep also
+  reads the Windows side (Claude Code, Cowork, Codex on Windows) through
+  `/mnt/c`.
 - **Serves** it read-only over MCP: `search` (BM25 over both sides of the
-  conversation, filterable by project and date, returning how many matched),
-  `recall` (one whole episode), and `describe` (what the store holds). At
-  start the server says one sentence about itself — how much it holds, how
-  fresh it is, and when to reach for it — and says plainly when ingestion
-  looks stale.
+  conversation, filterable by project and date; each hit says which query
+  words it matched, `match="all"` keeps only hits holding every word, and
+  every page says what it searched and what it could not reach), `recall`
+  (one whole episode, with what the session said next and, on request, the
+  exchanges before it), and `describe` (what the store holds). At start the
+  server says one sentence about itself — how much it holds, how fresh it is,
+  and when to reach for it — and says plainly when ingestion looks stale.
 
 There is no write tool: episodes come only from the transcripts, and nothing
 the server offers can change them. That is not tamper-proofing. An instance
@@ -86,7 +97,7 @@ machine that should share a store gets the same config file (step 1).
    uvx khipumaq sweep      # first run ingests everything on disk
    ```
 
-   `install` adds the Claude Code SessionEnd hook, the MCP server entry for
+   `install` adds the Claude Code hooks (per turn and at session end), the MCP server entry for
    Claude Code and for Codex, the Codex hooks (and the trust Codex requires
    before running them), a daily
    systemd user timer for the sweep, and — on WSL — the MCP entry for Claude
