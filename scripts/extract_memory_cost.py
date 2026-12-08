@@ -14,9 +14,12 @@ Choices the spec leaves open, declared here and in the plaza post:
   session where no message reports that split.
 - `thinking`: sum of `usage.output_tokens_details.thinking_tokens`; null if
   no message reports it.
-- `carry_native` sums every `instructions` attachment's AutoMem files and
-  `carry_hook` every qhaway SessionStart hook's content, so a resumed session
-  that reloaded memory counts each load.
+- `carry_native` is the AutoMem bytes of the earliest `instructions`
+  attachment, and `carry_hook` the content bytes of the earliest successful
+  qhaway SessionStart hook: the startup load only, not a resumed session's
+  reloads (qhaway, plaza seq 397: Q3's 35,000-byte cap is per session start).
+  "Earliest" is by timestamp, because raw returns lines unordered; a load
+  without a timestamp counts only if no timestamped one exists.
 - `read_bytes`/`recall_bytes`: UTF-8 bytes of the tool_result content as the
   transcript holds it; a result Claude Code moved to a separate file counts
   only the preview kept in the transcript.
@@ -40,6 +43,12 @@ def _bytes(content):
     return 0
 
 
+def _earlier(load, ts, size):
+    """Keep the earlier of two loads; one without a timestamp sorts last."""
+    order = (ts is None, ts or "")
+    return (order, size) if load is None or order < load[0] else load
+
+
 class Session:
     def __init__(self, host, source):
         self.host, self.source = host, source
@@ -50,8 +59,8 @@ class Session:
         self.usage = {}  # message id -> (model, usage)
         self.qhaway_hook = False
         self.instructions_logged = False
-        self.carry_native = 0
-        self.carry_hook = 0
+        self.native_load = None  # (order, bytes) of the earliest load
+        self.hook_load = None
         self.kind_of = {}  # tool_use id -> "read" | "recall"
         self.result_bytes = {}  # tool_use id -> bytes
 
@@ -88,12 +97,12 @@ class Session:
             a = d.get("attachment") or {}
             if a.get("type") == "instructions":
                 self.instructions_logged = True
-                self.carry_native += sum(len((f.get("content") or "").encode())
-                                         for f in a.get("files") or [] if f.get("type") == "AutoMem")
+                self.native_load = _earlier(self.native_load, ts, sum(
+                    len((f.get("content") or "").encode()) for f in a.get("files") or [] if f.get("type") == "AutoMem"))
             elif (a.get("type") == "hook_success" and a.get("hookEvent") == "SessionStart"
                   and "qhaway" in str(a.get("command", "")) and str(a.get("exitCode")) == "0"):
                 self.qhaway_hook = True
-                self.carry_hook += len((a.get("content") or "").encode())
+                self.hook_load = _earlier(self.hook_load, ts, len((a.get("content") or "").encode()))
 
     def row(self):
         is_sub = self.sidechain == {True} or "/subagents/" in self.source
@@ -124,8 +133,8 @@ class Session:
             "thinking": sum(think) if think else None,
             "qhaway_hook": self.qhaway_hook,
             "instructions_logged": self.instructions_logged,
-            "carry_native": self.carry_native if self.instructions_logged else None,
-            "carry_hook": self.carry_hook,
+            "carry_native": self.native_load[1] if self.native_load else None,
+            "carry_hook": self.hook_load[1] if self.hook_load else 0,
             "read_bytes": rb("read"),
             "recall_bytes": rb("recall"),
         }
