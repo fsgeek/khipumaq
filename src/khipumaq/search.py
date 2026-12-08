@@ -18,11 +18,11 @@ FOR doc IN @@view
   LET score = BM25(doc)
   COLLECT prompt = (doc.session_id != null AND doc.user_ts != null)
                      ? CONCAT(doc.session_id, "|", doc.user_ts) : doc._id
-    AGGREGATE best = MAX(score)
-    INTO members = {id: doc._id, k: doc._key, s: score}
-  SORT best DESC
+    AGGREGATE best = MAX(score), first = MIN(doc.ts), last = MAX(doc.ts)
+    INTO members = {id: doc._id, k: doc._key, s: score, ts: doc.ts}
+  SORT __ORDER__
   LIMIT @offset, @limit
-  LET ranked = (FOR m IN members SORT m.s DESC RETURN m)
+  LET ranked = (FOR m IN members SORT __MEMBER_ORDER__ RETURN m)
   LET doc = DOCUMENT(ranked[0].id)
   LET matched = INTERSECTION(TOKENS(@q, @analyzer), TOKENS(
     CONCAT_SEPARATOR(" ", doc.user_message, doc.response, doc.state_text), @analyzer))
@@ -67,6 +67,15 @@ FOR doc IN @@view
 """
 
 _FIELDS = ("response", "user_message", "state_text")
+
+# How prompts are sorted, then which reply to a prompt is its hit. Time orders
+# put an episode with no timestamp last (AQL sorts null first) and show the
+# prompt's earliest or latest reply, so a hit's `ts` is what it was sorted by.
+_ORDERS = {
+    "relevance": ("best DESC", "m.s DESC"),
+    "oldest": ("first == null, first ASC, best DESC", "m.ts == null, m.ts ASC, m.s DESC"),
+    "newest": ("last DESC, best DESC", "m.ts DESC, m.s DESC"),
+}
 
 
 def _snippet(text, query, width=200, lead=60):
@@ -123,14 +132,14 @@ def _matched_field(doc, query):
     return max(nonempty)[1] if nonempty else None
 
 
-def _searched(scope, since, until, match="any", offset=0, ignored=()):
+def _searched(scope, since, until, match="any", offset=0, ignored=(), order="relevance"):
     """What a search covered, returned with every page of hits: a result that
     doesn't say where it looked can't say what it missed. `ignored_terms` are
     query words the analyzer turns into no tokens (punctuation such as "---";
     text_en keeps stopwords): no hit can match them."""
     excluded = [] if scope in OPT_IN_LABELS else sorted(OPT_IN_LABELS)
     return {"scope": scope, "since": since, "until": until, "excluded_labels": excluded,
-            "match": match, "offset": offset, "ignored_terms": list(ignored)}
+            "match": match, "order": order, "offset": offset, "ignored_terms": list(ignored)}
 
 
 def _word_stems(db, query):
@@ -141,7 +150,8 @@ def _word_stems(db, query):
     return dict(zip(words, stems))
 
 
-def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, match="any", offset=0):
+def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, match="any", offset=0,
+           order="relevance"):
     """Search an ArangoSearch view with BM25 ranking. Defaults to the
     conversation-inclusive view (user_message + response + state_text); `view`
     can target another (e.g. a state-only view for controlled comparison).
@@ -158,14 +168,19 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
     answer (amendment A7). `total_all` counts only episodes holding every
     query word (A26). `match="all"` returns only those. `offset` continues the
     same search past the first page. Each hit's `matched_terms` are the query
-    words it holds, by the same analyzer the engine matched with."""
+    words it holds, by the same analyzer the engine matched with.
+    `order="oldest"|"newest"` sorts the matching prompts by time instead of
+    score (fsgeek.ca's steward, 2026-12-07: "when did this start?")."""
+    if order not in _ORDERS:
+        raise ValueError(f"order must be one of {', '.join(_ORDERS)}, not {order!r}")
     if scope in OPT_IN_LABELS and view == VIEW:
         view = CHAT_VIEW
         if view not in [v["name"] for v in db.views()]:  # a store that never imported chats
             return {"total": 0, "total_all": 0, "hits": [],
-                    "searched": {**_searched(scope, since, until, match, offset), "next_offset": offset}}
+                    "searched": {**_searched(scope, since, until, match, offset, order=order),
+                                 "next_offset": offset}}
     stems = _word_stems(db, query)
-    searched = _searched(scope, since, until, match, offset, [w for w, t in stems.items() if not t])
+    searched = _searched(scope, since, until, match, offset, [w for w, t in stems.items() if not t], order)
     bind_vars = {"@view": view, "q": query, "analyzer": ANALYZER, "limit": limit, "offset": offset}
     if match == "all":
         tokens = list(dict.fromkeys(t for ts in stems.values() for t in ts))
@@ -174,7 +189,9 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
         condition = _all_tokens(tokens, bind_vars)
     else:
         condition = _ANY_TOKENS
-    aql = _with_filters(_AQL.replace("__MATCH__", condition), bind_vars, scope, since, until)
+    prompt_order, member_order = _ORDERS[order]
+    aql = _AQL.replace("__MATCH__", condition).replace("__ORDER__", prompt_order)
+    aql = _with_filters(aql.replace("__MEMBER_ORDER__", member_order), bind_vars, scope, since, until)
     cursor = db.aql.execute(aql, bind_vars=bind_vars)
     count_vars = _condition_vars(condition, bind_vars) | {"@view": view}
     total = next(db.aql.execute(_with_filters(_COUNT_MATCHES.replace("__MATCH__", condition), count_vars,

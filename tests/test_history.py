@@ -72,6 +72,7 @@ def test_search_records_query_window_counts_ranked_hits_and_context(recorder, to
                 "user_message": "nor this",
             },
         ],
+        "searched": {"order": "oldest", "scope": "khipumaq"},
     }
 
     if total_all is not None:
@@ -101,6 +102,7 @@ def test_search_records_query_window_counts_ranked_hits_and_context(recorder, to
             "since": "2026-09-01T00:00:00Z",
             "until": "2026-09-24T23:59:59Z",
             "limit": 2,
+            "order": "oldest",
             "total": 17,
             "total_all": total_all,
             "returned": 2,

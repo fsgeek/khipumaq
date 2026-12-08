@@ -70,6 +70,7 @@ def search(
     until: str | None = None,
     match: str = "any",
     offset: int = 0,
+    order: str = "relevance",
     ctx: Context | None = None,
 ) -> dict:
     """Search every prior session's turns: the user's own words and the
@@ -94,10 +95,14 @@ def search(
     `searched.next_offset`), and every page carries `searched`: the scope,
     window and labels it could not reach, with `opt_in_matches` counting how
     many episodes in each opt-in archive would have matched, i.e. what a
-    fruitless search ruled out and where else to look."""
+    fruitless search ruled out and where else to look.
+    `order="oldest"` or `"newest"` sorts the matches by time instead of
+    relevance: for "when did this first come up?" or "what's the latest on
+    it?". Pair it with `match="all"`, or the earliest hit may hold only your
+    commonest word (its `matched_terms` will say so)."""
     history.client = _client_info(ctx)
     result, elapsed = timed(_search, get_database(), query, scope=scope, limit=limit, since=since, until=until,
-                            match=match, offset=offset)
+                            match=match, offset=offset, order=order)
     history.search(query=query, scope=scope, since=since, until=until, limit=limit, result=result, elapsed=elapsed)
     emit_search_event(
         query=query,

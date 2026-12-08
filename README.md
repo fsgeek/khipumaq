@@ -37,7 +37,8 @@ deletes transcripts after about 30 days, so the record does not even wait.
   `/mnt/c`.
 - **Serves** it read-only over MCP: `search` (BM25 over both sides of the
   conversation, filterable by project and date; each hit says which query
-  words it matched, `match="all"` keeps only hits holding every word, and
+  words it matched, `match="all"` keeps only hits holding every word, `order="oldest"` or
+  `"newest"` sorts them by time instead of relevance, and
   every page says what it searched and what it could not reach), `recall`
   (one whole episode, with what the session said next and, on request, the
   exchanges before it), and `describe` (what the store holds). At start the

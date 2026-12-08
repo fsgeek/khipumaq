@@ -152,7 +152,7 @@ def test_legacy_tools_acquire_arango_database_lazily(monkeypatch):
     monkeypatch.setattr(
         mcp_server,
         "_search",
-        lambda db, query, *, scope, limit, since, until, match, offset: calls.append(
+        lambda db, query, *, scope, limit, since, until, match, offset, order: calls.append(
             ("search", db, query, scope, limit, since, until)
         )
         or {"total": 1, "hits": [{"key": "search-result"}]},
@@ -199,8 +199,8 @@ def test_search_tool_emits_a_content_free_completed_event(tmp_path, monkeypatch)
     monkeypatch.setattr(
         mcp_server,
         "_search",
-        lambda db, search_query, *, scope, limit, since, until, match, offset: search_calls.append(
-            (db, search_query, scope, limit, since, until)
+        lambda db, search_query, *, scope, limit, since, until, match, offset, order: search_calls.append(
+            (db, search_query, scope, limit, since, until, order)
         )
         or result,
     )
@@ -211,6 +211,7 @@ def test_search_tool_emits_a_content_free_completed_event(tmp_path, monkeypatch)
         limit=2,
         since="2026-08-01T00:00:00Z",
         until="2026-09-01T00:00:00Z",
+        order="oldest",
     )
 
     event_text = (tmp_path / "events.jsonl").read_text(encoding="utf-8")
@@ -225,6 +226,7 @@ def test_search_tool_emits_a_content_free_completed_event(tmp_path, monkeypatch)
             2,
             "2026-08-01T00:00:00Z",
             "2026-09-01T00:00:00Z",
+            "oldest",
         )
     ]
     assert len(records) == 1

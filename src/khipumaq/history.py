@@ -83,6 +83,7 @@ class QueryHistory:
                 "since": since,
                 "until": until,
                 "limit": limit,
+                "order": result.get("searched", {}).get("order"),
                 "total": result["total"],
                 "total_all": result.get("total_all"),
                 "returned": len(result["hits"]),

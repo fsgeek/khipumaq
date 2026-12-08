@@ -12,7 +12,9 @@ from khipumaq.search import search
 
 
 def _word():
-    return "zq" + uuid4().hex[:10]
+    # The "a" keeps it stemmable: text_en strips a plural "s" only after a vowel,
+    # and a hex tail without "a" or "e" (~26%) made "<word>s" miss "<word>".
+    return "zqa" + uuid4().hex[:10]
 
 
 def test_describe_names_each_opt_in_label_with_its_count_and_dates_without_reading_it(isolated_database):
@@ -138,3 +140,44 @@ def test_next_offset_continues_after_collapsed_replies_without_repeating(stored_
     shown += [k for h in page1["hits"] + page2["hits"] for k in h["same_prompt_keys"]]
     assert len(page1["hits"]) == 2 and len(page2["hits"]) == 1
     assert len(shown) == len(set(shown)) == 6
+
+
+def test_order_oldest_and_newest_sort_by_time_not_relevance(stored_episode):
+    """fsgeek.ca's steward, 2026-12-07: "when did this start?" needs the
+    earliest match, and a relevance ranking only looks like a timeline."""
+    from khipumaq.db import get_database
+    w = _word()
+    # The oldest is the weakest match: relevance would put it last.
+    old = stored_episode(response=f"{w}", user_message="x " * 50, experiment_label="t", ts="2025-01-01T00:00:00Z")
+    mid = stored_episode(response=f"{w} {w} {w}", experiment_label="t", ts="2025-06-01T00:00:00Z")
+    new = stored_episode(response=f"{w} {w}", experiment_label="t", ts="2026-01-01T00:00:00Z")
+    stored_episode(response=f"{w}", experiment_label="t", ts=None)  # no timestamp: never "oldest"
+    db = get_database()
+    oldest = search(db, w, scope="t", order="oldest")
+    assert [h["key"] for h in oldest["hits"]][:3] == [old["_key"], mid["_key"], new["_key"]]
+    assert oldest["hits"][-1]["ts"] is None
+    assert oldest["searched"]["order"] == "oldest" and oldest["total"] == 4
+    newest = search(db, w, scope="t", order="newest", limit=1)
+    assert [h["key"] for h in newest["hits"]] == [new["_key"]]
+    page2 = search(db, w, scope="t", order="newest", limit=1, offset=newest["searched"]["next_offset"])
+    assert [h["key"] for h in page2["hits"]] == [mid["_key"]]
+    assert search(db, w, scope="t")["searched"]["order"] == "relevance"
+
+
+def test_time_order_shows_a_prompts_earliest_or_latest_reply(stored_episode):
+    from khipumaq.db import get_database
+    w, session = _word(), f"s-{uuid4()}"
+    first = stored_episode(session_id=session, user_ts="2026-12-02T19:25:19Z", ts="2026-12-02T19:25:36Z",
+                           user_message=f"prompt {w}", response="first reply", experiment_label="t")
+    last = stored_episode(session_id=session, user_ts="2026-12-02T19:25:19Z", ts="2026-12-02T19:25:52Z",
+                          user_message=f"prompt {w}", response=f"second reply {w} {w}", experiment_label="t")
+    db = get_database()
+    assert search(db, w, scope="t", order="oldest")["hits"][0]["key"] == first["_key"]
+    assert search(db, w, scope="t", order="newest")["hits"][0]["key"] == last["_key"]
+
+
+def test_an_unknown_order_is_refused_not_ignored(stored_episode):
+    import pytest
+    from khipumaq.db import get_database
+    with pytest.raises(ValueError, match="order"):
+        search(get_database(), _word(), order="chronological")
