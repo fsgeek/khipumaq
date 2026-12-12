@@ -96,9 +96,10 @@ class QueryHistory:
             for rank, k in enumerate(returned):
                 self._returned[k] = (key, rank)
 
-    def recall(self, *, key, found):
+    def recall(self, *, key, found, around=None):
         after, rank = self._returned.get(key, (None, None))
-        self._insert(lambda: {"kind": "recall", "key": key, "found": found, "after_search": after, "rank": rank})
+        self._insert(lambda: {"kind": "recall", "key": key, "found": found, "after_search": after, "rank": rank,
+                              "around": around})
 
     def describe(self):
         self._insert(lambda: {"kind": "describe"})

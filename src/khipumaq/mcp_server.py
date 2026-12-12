@@ -117,7 +117,7 @@ def search(
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
-def recall(key: str, context: int = 0, ctx: Context | None = None) -> dict | None:
+def recall(key: str, context: int = 0, around: str | None = None, ctx: Context | None = None) -> dict | None:
     """Read one episode in full by the `key` from a search hit: the user's
     message, the assistant's whole response, timestamp, model, project label,
     host, and source file. Null if no episode has that key. `then` shows what
@@ -125,11 +125,15 @@ def recall(key: str, context: int = 0, ctx: Context | None = None) -> dict | Non
     before relying on a claim, because sessions often correct themselves
     minutes later without the earlier turn saying so. `context=N` adds
     `before`: the N exchanges that preceded it in the same session, each with
-    its own `key`, often where the user's own words are."""
+    its own `key`, often where the user's own words are. `around` (your
+    search words) returns only the ~600 characters of each long field
+    centred on them, with `excerpt` saying how much was shown of how much:
+    read the evidence first, then recall without `around` for the whole
+    turn."""
     history.client = _client_info(ctx)
-    episode = _recall(get_database(), key, context=context)
+    episode = _recall(get_database(), key, context=context, around=around)
     emit_recall_event(key=key, found=episode is not None)
-    history.recall(key=key, found=episode is not None)
+    history.recall(key=key, found=episode is not None, around=around)
     return episode
 
 

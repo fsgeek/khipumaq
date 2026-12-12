@@ -194,7 +194,7 @@ def test_recall_links_to_the_search_that_returned_the_key(recorder):
         elapsed=0.01,
     )
 
-    history.recall(key="chosen", found=True)
+    history.recall(key="chosen", found=True, around="index change")
 
     assert database.collection("queries").documents[-1] == {
         "_key": "query-2",
@@ -208,6 +208,7 @@ def test_recall_links_to_the_search_that_returned_the_key(recorder):
         "found": True,
         "after_search": "query-1",
         "rank": 1,
+        "around": "index change",
     }
 
 

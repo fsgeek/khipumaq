@@ -181,3 +181,23 @@ def test_an_unknown_order_is_refused_not_ignored(stored_episode):
     from khipumaq.db import get_database
     with pytest.raises(ValueError, match="order"):
         search(get_database(), _word(), order="chronological")
+
+
+def test_recall_around_returns_the_lines_near_the_match_and_says_what_it_cut(stored_episode):
+    """ChatGPT in its desktop app, shared by Tony 2026-12-11: recall gave the whole
+    exchange, long later analysis included, when it wanted the few lines around
+    the match: "read the evidence before absorbing someone else's interpretation"."""
+    from khipumaq.db import get_database
+    w = _word()
+    analysis = "Interpretation follows at length. " * 200
+    response = "Opening remarks. " * 100 + f"The evidence: {w} was seen at noon. " + analysis
+    ep = stored_episode(user_message=f"where is {w}?", response=response, experiment_label="t",
+                        ts="2026-01-01T00:00:00Z")
+    db = get_database()
+    short = recall(db, ep["_key"], around=w)
+    assert w in short["response"] and len(short["response"]) <= 602  # 600 plus the cut marks
+    assert short["user_message"] == f"where is {w}?"  # short fields stay whole
+    assert short["excerpt"]["around"] == w
+    assert short["excerpt"]["fields"] == {"response": {"shown": len(short["response"]), "of": len(response)}}
+    full = recall(db, ep["_key"])
+    assert full["response"] == response and "excerpt" not in full  # expanding is recall without `around`

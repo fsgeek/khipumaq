@@ -157,7 +157,7 @@ def test_legacy_tools_acquire_arango_database_lazily(monkeypatch):
         )
         or {"total": 1, "hits": [{"key": "search-result"}]},
     )
-    monkeypatch.setattr(mcp_server, "_recall", lambda db, key, context=0: (db, key))
+    monkeypatch.setattr(mcp_server, "_recall", lambda db, key, context=0, around=None: (db, key))
 
     assert calls == []
     assert mcp_server.search(
@@ -254,7 +254,7 @@ def test_recall_tool_emits_a_completed_event(tmp_path, monkeypatch):
     monkeypatch.setattr(
         mcp_server,
         "_recall",
-        lambda db, key, context=0: episode if (db, key) == (database, "episode-a") else None,
+        lambda db, key, context=0, around=None: episode if (db, key) == (database, "episode-a") else None,
     )
 
     returned = mcp_server.recall("episode-a")

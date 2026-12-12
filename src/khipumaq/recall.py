@@ -1,6 +1,8 @@
 from khipumaq.index import CHAT, EPISODES
+from khipumaq.search import _FIELDS, _snippet
 
 THEN = 3  # later turns shown with a recalled episode
+EXCERPT, EXCERPT_LEAD = 600, 200  # characters shown with `around`, and how many before the match
 
 _THEN = """
 LET later = (FOR e IN @@col FILTER e.session_id == @session AND e.ts > @ts SORT e.ts RETURN e)
@@ -22,7 +24,7 @@ FOR e IN @@col FILTER e.session_id == @session AND e.ts < @ts SORT e.ts DESC LIM
 """
 
 
-def recall(db, key, context=0):
+def recall(db, key, context=0, around=None):
     """Return one episode IN FULL by its `_key`, or None if absent. This is the
     second half of the reach: `search` ranks and hands back a 200-char snippet
     plus the episode's `key`; `recall(db, key)` fetches that whole episode so the
@@ -33,7 +35,13 @@ def recall(db, key, context=0):
     sides cut to 200 characters, and how many more follow (A28). Of twelve week-
     old episodes instances opened, four had been revised before they were
     opened, three of them later in the same session ("I stand corrected",
-    "withdrawn"), and nothing in the revised episode said so."""
+    "withdrawn"), and nothing in the revised episode said so.
+
+    `around` (the search's words) cuts each field longer than EXCERPT to the
+    EXCERPT characters centred on those words, and `excerpt` says how much of
+    each was shown. Recall without it for the whole turn (ChatGPT in its
+    desktop app, shared by Tony 2026-12-11: read the evidence before the
+    long analysis that follows it)."""
     for collection in (EPISODES, CHAT):  # the opt-in store holds keys only a named search returns
         if collection == CHAT and not db.has_collection(CHAT):
             return None
@@ -48,4 +56,12 @@ def recall(db, key, context=0):
             # recalled reply answers (feedback from ChatGPT via Codex on wam-nuc, shared by Tony, 2026-12-02).
             episode["before"] = list(reversed(list(db.aql.execute(_BEFORE, bind_vars={
                 "@col": collection, "session": episode["session_id"], "ts": episode["ts"], "n": context}))))
+    if episode is not None and around:
+        cut = {}
+        for field in _FIELDS:
+            text = episode.get(field) or ""
+            if len(text) > EXCERPT:
+                episode[field] = _snippet(text, around, width=EXCERPT, lead=EXCERPT_LEAD)
+                cut[field] = {"shown": len(episode[field]), "of": len(text)}
+        episode["excerpt"] = {"around": around, "fields": cut}
     return episode
