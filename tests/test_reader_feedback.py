@@ -198,6 +198,21 @@ def test_recall_around_returns_the_lines_near_the_match_and_says_what_it_cut(sto
     assert w in short["response"] and len(short["response"]) <= 602  # 600 plus the cut marks
     assert short["user_message"] == f"where is {w}?"  # short fields stay whole
     assert short["excerpt"]["around"] == w
-    assert short["excerpt"]["fields"] == {"response": {"shown": len(short["response"]), "of": len(response)}}
+    assert short["excerpt"]["fields"] == {
+        "response": {"matched_terms": [w], "shown": len(short["response"]), "of": len(response)},
+        "user_message": {"matched_terms": [w], "shown": len(f"where is {w}?"), "of": len(f"where is {w}?")}}
     full = recall(db, ep["_key"])
     assert full["response"] == response and "excerpt" not in full  # expanding is recall without `around`
+
+
+def test_recall_around_says_which_fields_hold_the_words(stored_episode):
+    """Codex, after using around (2026-12-11): the response came back as an
+    excerpt too, without the words, and nothing said it was only context."""
+    from khipumaq.db import get_database
+    w = _word()
+    ep = stored_episode(user_message="Kimi said: " + "x " * 400 + f"{w}s in the water " + "y " * 400,
+                        response="Later commentary. " * 300, experiment_label="t", ts="2026-01-01T00:00:00Z")
+    fields = recall(get_database(), ep["_key"], around=w)["excerpt"]["fields"]
+    assert fields["user_message"]["matched_terms"] == [w]  # through stemming ("…s")
+    assert fields["response"]["matched_terms"] == []
+    assert fields["response"]["shown"] < fields["response"]["of"]
