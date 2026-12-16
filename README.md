@@ -41,7 +41,8 @@ deletes transcripts after about 30 days, so the record does not even wait.
   `"newest"` sorts them by time instead of relevance, and
   every page says what it searched and what it could not reach), `recall`
   (one whole episode, with what the session said next and, on request, the
-  exchanges before it), and `describe` (what the store holds). At start the
+  exchanges before it or only the lines around your search words, each field
+  saying which words it holds), and `describe` (what the store holds). At start the
   server says one sentence about itself — how much it holds, how fresh it is,
   and when to reach for it — and says plainly when ingestion looks stale.
 
