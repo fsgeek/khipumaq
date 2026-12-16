@@ -2,9 +2,8 @@ import re
 
 from khipumaq.index import ANALYZER, CHAT_VIEW, OPT_IN_LABELS, VIEW
 
-_ANY_TOKENS = """doc.user_message IN TOKENS(@q, @analyzer) OR
-    doc.response     IN TOKENS(@q, @analyzer) OR
-    doc.state_text   IN TOKENS(@q, @analyzer)"""
+def _any_tokens(fields):
+    return " OR ".join(f"doc.{f} IN TOKENS(@q, @analyzer)" for f in fields)
 
 _AQL = """
 FOR doc IN @@view
@@ -16,8 +15,7 @@ FOR doc IN @@view
   __SINCE_FILTER__
   __UNTIL_FILTER__
   LET score = BM25(doc)
-  COLLECT prompt = (doc.session_id != null AND doc.user_ts != null)
-                     ? CONCAT(doc.session_id, "|", doc.user_ts) : doc._id
+  COLLECT unit = __GROUP__
     AGGREGATE best = MAX(score), first = MIN(doc.ts), last = MAX(doc.ts)
     INTO members = {id: doc._id, k: doc._key, s: score, ts: doc.ts}
   SORT __ORDER__
@@ -25,9 +23,9 @@ FOR doc IN @@view
   LET ranked = (FOR m IN members SORT __MEMBER_ORDER__ RETURN m)
   LET doc = DOCUMENT(ranked[0].id)
   LET matched = INTERSECTION(TOKENS(@q, @analyzer), TOKENS(
-    CONCAT_SEPARATOR(" ", doc.user_message, doc.response, doc.state_text), @analyzer))
+    CONCAT_SEPARATOR(" ", __TEXT_FIELDS__), @analyzer))
   RETURN { _key: doc._key, cycle: doc.cycle, score: best, matched: matched,
-           same_prompt_keys: SLICE(ranked[*].k, 1),
+           others: SLICE(ranked[*].k, 1), count: LENGTH(members), first: first, last: last,
            ts: doc.ts, experiment_label: doc.experiment_label,
            source_file: doc.source_file,
            user_message: doc.user_message, response: doc.response,
@@ -67,6 +65,17 @@ FOR doc IN @@view
 """
 
 _FIELDS = ("response", "user_message", "state_text")
+
+# Whose words a search matches. "user" is the turn's prompt: Tony in his own
+# sessions, but another agent in subagent and automated ones.
+_SPEAKERS = {"any": _FIELDS, "user": ("user_message",), "assistant": ("response", "state_text")}
+
+# What one hit stands for: a prompt (its replies are one hit), or a whole session.
+_GROUPS = {
+    "prompt": '(doc.session_id != null AND doc.user_ts != null) ? CONCAT(doc.session_id, "|", doc.user_ts) : doc._id',
+    "session": "doc.session_id != null ? doc.session_id : doc._id",
+}
+SESSION_KEYS = 20  # other matching episodes listed per session hit
 
 # How prompts are sorted, then which reply to a prompt is its hit. Time orders
 # put an episode with no timestamp last (AQL sorts null first) and show the
@@ -108,7 +117,7 @@ def _snippet(text, query, width=200, lead=60):
     return ("…" if start > 0 else "") + text[start:end] + ("…" if end < len(text) else "")
 
 
-def _matched_field(doc, query):
+def _matched_field(doc, query, fields=_FIELDS):
     """Attribute a hit to the field that best explains it. The search engine
     matched on a stemmed analyzer (text_en), so a literal substring check can
     miss a legitimate match (e.g. query "truncation" -> stem "truncat"). We
@@ -119,7 +128,7 @@ def _matched_field(doc, query):
     silently blanking it (the failure that motivated this project)."""
     tokens = set(query.lower().split())
     best, best_overlap = None, 0
-    for field in _FIELDS:
+    for field in fields:
         text = (doc.get(field) or "").lower()
         overlap = sum(1 for t in tokens if t in text)
         if overlap > best_overlap:
@@ -128,18 +137,20 @@ def _matched_field(doc, query):
         return best
     # Stemmed-only match: the engine matched but no literal token survived.
     # Attribute to the longest field that actually has content.
-    nonempty = [(len(doc.get(f) or ""), f) for f in _FIELDS if doc.get(f)]
+    nonempty = [(len(doc.get(f) or ""), f) for f in fields if doc.get(f)]
     return max(nonempty)[1] if nonempty else None
 
 
-def _searched(scope, since, until, match="any", offset=0, ignored=(), order="relevance"):
+def _searched(scope, since, until, match="any", offset=0, ignored=(), order="relevance", speaker="any",
+              group="prompt"):
     """What a search covered, returned with every page of hits: a result that
     doesn't say where it looked can't say what it missed. `ignored_terms` are
     query words the analyzer turns into no tokens (punctuation such as "---";
     text_en keeps stopwords): no hit can match them."""
-    excluded = [] if scope in OPT_IN_LABELS else sorted(OPT_IN_LABELS)
+    excluded = [] if isinstance(scope, str) and scope in OPT_IN_LABELS else sorted(OPT_IN_LABELS)
     return {"scope": scope, "since": since, "until": until, "excluded_labels": excluded,
-            "match": match, "order": order, "offset": offset, "ignored_terms": list(ignored)}
+            "match": match, "order": order, "speaker": speaker, "group": group, "offset": offset,
+            "ignored_terms": list(ignored)}
 
 
 def _word_stems(db, query):
@@ -151,7 +162,7 @@ def _word_stems(db, query):
 
 
 def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, match="any", offset=0,
-           order="relevance"):
+           order="relevance", speaker="any", group="prompt"):
     """Search an ArangoSearch view with BM25 ranking. Defaults to the
     conversation-inclusive view (user_message + response + state_text); `view`
     can target another (e.g. a state-only view for controlled comparison).
@@ -170,27 +181,44 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
     same search past the first page. Each hit's `matched_terms` are the query
     words it holds, by the same analyzer the engine matched with.
     `order="oldest"|"newest"` sorts the matching prompts by time instead of
-    score (fsgeek.ca's steward, 2026-12-07: "when did this start?")."""
+    score (fsgeek.ca's steward, 2026-12-07: "when did this start?").
+    `speaker="user"|"assistant"` matches only the prompts or only the
+    replies; `scope` may be a list of project labels; `group="session"` makes
+    one hit per session, with how many of its episodes matched and when
+    (a ChatGPT desktop instance, 2026-12-16)."""
     if order not in _ORDERS:
         raise ValueError(f"order must be one of {', '.join(_ORDERS)}, not {order!r}")
-    if scope in OPT_IN_LABELS and view == VIEW:
+    if speaker not in _SPEAKERS:
+        raise ValueError(f"speaker must be one of {', '.join(_SPEAKERS)}, not {speaker!r}")
+    if group not in _GROUPS:
+        raise ValueError(f"group must be one of {', '.join(_GROUPS)}, not {group!r}")
+    if not isinstance(scope, str):
+        scope = list(scope)
+        if not scope or "all" in scope or any(label in OPT_IN_LABELS for label in scope):
+            raise ValueError("a scope list names one or more project labels; search \"all\" or an opt-in "
+                             f"archive ({', '.join(sorted(OPT_IN_LABELS))}) on its own, not {scope!r}")
+    fields = _SPEAKERS[speaker]
+    if isinstance(scope, str) and scope in OPT_IN_LABELS and view == VIEW:
         view = CHAT_VIEW
         if view not in [v["name"] for v in db.views()]:  # a store that never imported chats
             return {"total": 0, "total_all": 0, "hits": [],
-                    "searched": {**_searched(scope, since, until, match, offset, order=order),
+                    "searched": {**_searched(scope, since, until, match, offset, order=order, speaker=speaker,
+                                             group=group),
                                  "next_offset": offset}}
     stems = _word_stems(db, query)
-    searched = _searched(scope, since, until, match, offset, [w for w, t in stems.items() if not t], order)
+    searched = _searched(scope, since, until, match, offset, [w for w, t in stems.items() if not t], order,
+                         speaker, group)
     bind_vars = {"@view": view, "q": query, "analyzer": ANALYZER, "limit": limit, "offset": offset}
     if match == "all":
         tokens = list(dict.fromkeys(t for ts in stems.values() for t in ts))
         if not tokens:
             return {"total": 0, "total_all": 0, "hits": [], "searched": {**searched, "next_offset": offset}}
-        condition = _all_tokens(tokens, bind_vars)
+        condition = _all_tokens(tokens, bind_vars, fields)
     else:
-        condition = _ANY_TOKENS
+        condition = _any_tokens(fields)
     prompt_order, member_order = _ORDERS[order]
-    aql = _AQL.replace("__MATCH__", condition).replace("__ORDER__", prompt_order)
+    aql = (_AQL.replace("__MATCH__", condition).replace("__ORDER__", prompt_order).replace("__GROUP__", _GROUPS[group])
+           .replace("__TEXT_FIELDS__", ", ".join(f"doc.{f}" for f in fields)))
     aql = _with_filters(aql.replace("__MEMBER_ORDER__", member_order), bind_vars, scope, since, until)
     cursor = db.aql.execute(aql, bind_vars=bind_vars)
     count_vars = _condition_vars(condition, bind_vars) | {"@view": view}
@@ -198,10 +226,9 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
                                               scope, since, until), bind_vars=count_vars))
     hits = []
     for doc in cursor:
-        field = _matched_field(doc, query)
+        field = _matched_field(doc, query, fields)
         snippet = _snippet(doc.get(field) or "", query) if field else ""
-        hits.append(
-            {
+        hit = {
                 "key": doc["_key"],
                 "cycle": doc["cycle"],
                 "score": doc["score"],
@@ -212,17 +239,23 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
                 "source_file": doc.get("source_file"),
                 "matched_field": field,
                 "matched_terms": [w for w, t in stems.items() if t and set(t) <= set(doc["matched"])],
-                # Other replies to the same prompt in the same session: one hit
-                # per prompt, the rest still reachable by recall.
-                "same_prompt_keys": doc["same_prompt_keys"],
                 "snippet": snippet,
-            }
-        )
+        }
+        if group == "session":
+            # One hit per session: the episode its order picks, how many matched and when,
+            # and up to SESSION_KEYS of the others for recall.
+            hit["session_matches"] = {"count": doc["count"], "first": doc["first"], "last": doc["last"]}
+            hit["same_session_keys"] = doc["others"][:SESSION_KEYS]
+        else:
+            # Other replies to the same prompt in the same session: one hit
+            # per prompt, the rest still reachable by recall.
+            hit["same_prompt_keys"] = doc["others"]
+        hits.append(hit)
     searched["next_offset"] = offset + len(hits)
     if searched["excluded_labels"] and view == VIEW:
         searched["opt_in_matches"] = _opt_in_matches(db, condition, bind_vars, since, until)
     return {"total": total,
-            "total_all": _count_all(db, query, view, scope, since, until),
+            "total_all": _count_all(db, query, view, scope, since, until, fields),
             "hits": hits,
             "searched": searched}
 
@@ -258,8 +291,9 @@ def _with_filters(aql, bind_vars, scope, since, until):
     filters = {
         # Opt-in labels live in their own view; the NOT IN is a second layer for one misfiled in this one.
         "__SCOPE_FILTER__": (
-            ("FILTER doc.experiment_label NOT IN @opt_in", "opt_in", list(OPT_IN_LABELS))
-            if scope == "all" else ("FILTER doc.experiment_label == @scope", "scope", scope)
+            ("FILTER doc.experiment_label NOT IN @opt_in", "opt_in", list(OPT_IN_LABELS)) if scope == "all"
+            else ("FILTER doc.experiment_label IN @scope", "scope", scope) if isinstance(scope, list)
+            else ("FILTER doc.experiment_label == @scope", "scope", scope)
         ),
         "__SINCE_FILTER__": ("FILTER doc.ts >= @since", "since", since),
         "__UNTIL_FILTER__": ("FILTER doc.ts < @until", "until", until),
@@ -273,16 +307,16 @@ def _with_filters(aql, bind_vars, scope, since, until):
     return aql
 
 
-def _all_tokens(tokens, bind_vars):
+def _all_tokens(tokens, bind_vars, fields=_FIELDS):
     """The SEARCH condition for "every token, each in any field"."""
     clauses = []
     for i, token in enumerate(tokens):
         bind_vars[f"t{i}"] = token
-        clauses.append("(" + " OR ".join(f"doc.{f} == @t{i}" for f in _FIELDS) + ")")
+        clauses.append("(" + " OR ".join(f"doc.{f} == @t{i}" for f in fields) + ")")
     return " AND ".join(clauses)
 
 
-def _count_all(db, query, view, scope, since, until):
+def _count_all(db, query, view, scope, since, until, fields=_FIELDS):
     """How many episodes hold every word of the query, each in any field
     (A26). `total` counts episodes holding any word, so for the usual query,
     a handful of keywords, it measures the commonest word: "ubuntu26-test"
@@ -293,5 +327,6 @@ def _count_all(db, query, view, scope, since, until):
     if not tokens:
         return 0
     bind_vars = {"@view": view, "analyzer": ANALYZER}
-    aql = _with_filters(_COUNT_ALL.replace("__ALL_TOKENS__", _all_tokens(tokens, bind_vars)), bind_vars, scope, since, until)
+    aql = _with_filters(_COUNT_ALL.replace("__ALL_TOKENS__", _all_tokens(tokens, bind_vars, fields)), bind_vars, scope,
+                       since, until)
     return next(db.aql.execute(aql, bind_vars=bind_vars))

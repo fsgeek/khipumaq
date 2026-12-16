@@ -64,13 +64,15 @@ def _client_info(ctx):
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 def search(
     query: str,
-    scope: str = "all",
+    scope: str | list[str] = "all",
     limit: int = 10,
     since: str | None = None,
     until: str | None = None,
     match: str = "any",
     offset: int = 0,
     order: str = "relevance",
+    speaker: str = "any",
+    group: str = "prompt",
     ctx: Context | None = None,
 ) -> dict:
     """Search every prior session's turns: the user's own words and the
@@ -99,10 +101,16 @@ def search(
     `order="oldest"` or `"newest"` sorts the matches by time instead of
     relevance: for "when did this first come up?" or "what's the latest on
     it?". Pair it with `match="all"`, or the earliest hit may hold only your
-    commonest word (its `matched_terms` will say so)."""
+    commonest word (its `matched_terms` will say so).
+    `speaker="user"` matches only prompts, `"assistant"` only replies: what
+    was asked versus what an assistant said about it (in subagent and
+    automated sessions the prompt was written by another agent). `scope` may
+    be a list of project labels. `group="session"` gives one hit per
+    conversation, with `session_matches` (count, first, last) and up to 20
+    `same_session_keys`; with `order="oldest"` it traces an idea over time."""
     history.client = _client_info(ctx)
     result, elapsed = timed(_search, get_database(), query, scope=scope, limit=limit, since=since, until=until,
-                            match=match, offset=offset, order=order)
+                            match=match, offset=offset, order=order, speaker=speaker, group=group)
     history.search(query=query, scope=scope, since=since, until=until, limit=limit, result=result, elapsed=elapsed)
     emit_search_event(
         query=query,

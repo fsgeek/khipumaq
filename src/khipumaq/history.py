@@ -84,6 +84,8 @@ class QueryHistory:
                 "until": until,
                 "limit": limit,
                 "order": result.get("searched", {}).get("order"),
+                "speaker": result.get("searched", {}).get("speaker"),
+                "group": result.get("searched", {}).get("group"),
                 "total": result["total"],
                 "total_all": result.get("total_all"),
                 "returned": len(result["hits"]),

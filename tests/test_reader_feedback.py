@@ -216,3 +216,60 @@ def test_recall_around_says_which_fields_hold_the_words(stored_episode):
     assert fields["user_message"]["matched_terms"] == [w]  # through stemming ("…s")
     assert fields["response"]["matched_terms"] == []
     assert fields["response"]["shown"] < fields["response"]["of"]
+
+
+# A ChatGPT desktop instance new to khipumaq, shared by Tony 2026-12-16: search by speaker,
+# across a chosen set of projects, and grouped by conversation in time order.
+
+def test_speaker_restricts_matching_to_the_prompt_or_the_reply(stored_episode):
+    import pytest
+    from khipumaq.db import get_database
+    w = _word()
+    said = stored_episode(user_message=f"I said {w}", response="noted", experiment_label="t", ts="2026-01-01T00:00:00Z")
+    told = stored_episode(user_message="what did I say?", response=f"you said {w}", experiment_label="t",
+                          ts="2026-01-02T00:00:00Z")
+    db = get_database()
+    user = search(db, w, scope="t", speaker="user")
+    assert [h["key"] for h in user["hits"]] == [said["_key"]]
+    assert user["total"] == user["total_all"] == 1 and user["searched"]["speaker"] == "user"
+    assert user["hits"][0]["matched_field"] == "user_message"
+    assistant = search(db, w, scope="t", speaker="assistant", match="all")
+    assert [h["key"] for h in assistant["hits"]] == [told["_key"]]
+    assert search(db, w, scope="t")["total"] == 2 and search(db, w, scope="t")["searched"]["speaker"] == "any"
+    with pytest.raises(ValueError, match="speaker"):
+        search(db, w, speaker="tony")
+
+
+def test_scope_can_name_several_projects(stored_episode):
+    import pytest
+    from khipumaq.db import get_database
+    w = _word()
+    keys = {label: stored_episode(response=w, experiment_label=label, ts="2026-01-01T00:00:00Z")["_key"]
+            for label in ("t1", "t2", "t3")}
+    db = get_database()
+    result = search(db, w, scope=["t1", "t2"])
+    assert {h["key"] for h in result["hits"]} == {keys["t1"], keys["t2"]}
+    assert result["total"] == 2 and result["total_all"] == 2 and result["searched"]["scope"] == ["t1", "t2"]
+    for bad in (["t1", "chatgpt-chat"], ["t1", "all"], []):
+        with pytest.raises(ValueError, match="scope"):
+            search(db, w, scope=bad)
+
+
+def test_group_session_gives_one_hit_per_conversation_in_time_order(stored_episode):
+    import pytest
+    from khipumaq.db import get_database
+    w, a, b = _word(), f"s-{uuid4()}", f"s-{uuid4()}"
+    a_eps = [stored_episode(session_id=a, user_ts=f"2025-01-0{d}T00:00:00Z", ts=f"2025-01-0{d}T00:00:05Z",
+                            user_message=f"{w} again", response="r", experiment_label="t") for d in (1, 2, 3)]
+    b_ep = stored_episode(session_id=b, user_ts="2025-06-01T00:00:00Z", ts="2025-06-01T00:00:05Z",
+                          user_message=f"{w} {w} {w}", response="r", experiment_label="t")
+    db = get_database()
+    result = search(db, w, scope="t", group="session", order="oldest")
+    first, second = result["hits"]
+    assert first["key"] == a_eps[0]["_key"] and second["key"] == b_ep["_key"]
+    assert first["session_matches"] == {"count": 3, "first": "2025-01-01T00:00:05Z", "last": "2025-01-03T00:00:05Z"}
+    assert set(first["same_session_keys"]) == {a_eps[1]["_key"], a_eps[2]["_key"]}
+    assert result["total"] == 4 and result["searched"]["group"] == "session" and result["searched"]["next_offset"] == 2
+    assert "same_session_keys" not in search(db, w, scope="t")["hits"][0]
+    with pytest.raises(ValueError, match="group"):
+        search(db, w, group="day")
