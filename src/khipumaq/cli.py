@@ -167,6 +167,9 @@ def _sweep_windows(db, since, host):
 
     profile = wsl.windows_profile()
     if profile is None:
+        if wsl.on_wsl():  # from late September to 2026-12-16 this was silent, and Windows went unswept
+            print("sweep: windows: skipped, this is WSL but the Windows user profile could not be found "
+                  f"(cmd.exe tried: {wsl.windows_exe("cmd.exe")})")
         return
     machine_id = wsl.windows_machine_id()
     totals = {}

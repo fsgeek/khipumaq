@@ -48,3 +48,29 @@ def test_windows_profile_returns_none_without_wsl_interop(monkeypatch):
     )
 
     assert wsl.windows_profile() is None
+
+
+def test_windows_executables_are_found_in_system32_when_systemd_leaves_them_off_path(monkeypatch, tmp_path):
+    """The nightly sweep runs under systemd, whose PATH has no /mnt/c/WINDOWS/system32:
+    from late September to 2026-12-16 every Windows session was skipped, silently
+    (cmd.exe for the profile, then reg.exe for the machine id)."""
+    system32 = tmp_path / "system32"
+    system32.mkdir()
+    for name in ("cmd.exe", "reg.exe"):
+        (system32 / name).write_text("")
+    monkeypatch.setattr(wsl.shutil, "which", lambda name: None)
+    monkeypatch.setattr(wsl, "SYSTEM32_DIRS", (tmp_path / "missing", system32))
+    assert wsl.windows_exe("cmd.exe") == str(system32 / "cmd.exe")
+    assert wsl.windows_exe("reg.exe") == str(system32 / "reg.exe")
+    calls = []
+    monkeypatch.setattr(wsl.subprocess, "run", lambda argv, **kw: calls.append(argv) or type("R", (), {"stdout": ""})())
+    wsl._run("reg.exe", "query")
+    assert calls == [(str(system32 / "reg.exe"), "query")]
+
+
+def test_the_sweep_says_when_it_is_on_wsl_but_cannot_reach_windows(monkeypatch, capsys):
+    from khipumaq import cli
+    monkeypatch.setattr(wsl, "windows_profile", lambda: None)
+    monkeypatch.setattr(wsl, "on_wsl", lambda: True)
+    cli._sweep_windows(db=None, since=None, host="h")
+    assert "windows: skipped" in capsys.readouterr().out

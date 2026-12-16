@@ -8,18 +8,34 @@ machine they came from.
 """
 
 import re
+import shutil
 import subprocess
 from pathlib import Path
+
+INTEROP = Path("/proc/sys/fs/binfmt_misc/WSLInterop")
+# systemd's PATH has no Windows directories, so the nightly sweep finds cmd.exe and reg.exe here.
+SYSTEM32_DIRS = (Path("/mnt/c/WINDOWS/system32"), Path("/mnt/c/Windows/System32"))
+
+
+def windows_exe(name):
+    """A Windows executable on PATH, else in system32 under /mnt/c, else the bare name."""
+    return shutil.which(name) or next((str(d / name) for d in SYSTEM32_DIRS if (d / name).exists()), name)
 
 
 def _run(*argv):
     # Windows executables resolve relative paths against a Windows cwd.
+    if argv[0].endswith(".exe"):
+        argv = (windows_exe(argv[0]), *argv[1:])
     return subprocess.run(argv, capture_output=True, text=True, cwd="/mnt/c", timeout=30).stdout.strip()
+
+
+def on_wsl():
+    return INTEROP.exists()
 
 
 def windows_profile():
     """The Windows user profile as a WSL path, or None when not on WSL."""
-    if not Path("/proc/sys/fs/binfmt_misc/WSLInterop").exists():
+    if not on_wsl():
         return None
     try:
         profile = _run("cmd.exe", "/c", "echo %USERPROFILE%")
