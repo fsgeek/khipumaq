@@ -47,6 +47,10 @@ def describe(db):
     # (yanantin, 2026-11-09: the answer was in chatgpt-chat, from 2023).
     stats["opt_in"] = list(db.aql.execute(_OPT_IN_AQL, bind_vars={
         "@col": CHAT, "labels": sorted(OPT_IN_LABELS)})) if db.has_collection(CHAT) else []
+    # Per machine and source, from the sweeps and the backup: the overall newest
+    # episode stayed fresh while Windows and Gemini went unread for months.
+    from khipumaq.health import problems
+    stats["health"] = problems(db)
     return stats
 
 
@@ -107,6 +111,9 @@ def sentence(stats, label=None, now=None, person="the user"):
             (l["count"] for l in stats["labels"] if l["label"] == label), 0
         )
         text += f"; this project is `{label}` ({count:,} episodes)"
+    if stats.get("health"):
+        text += (f". Its own health check reports sessions that may be missing: {'; '.join(stats['health'])}. "
+                 f"Tell {person}")
     text += (
         f". It holds {person}'s words and prior assistant responses, not "
         f"summaries. Before asking {person} what happened or what was decided, "

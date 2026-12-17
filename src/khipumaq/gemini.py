@@ -1,7 +1,10 @@
-"""Gemini CLI sessions (`~/.gemini/tmp/<project>/chats/session-*.json`).
+"""Gemini CLI sessions (`~/.gemini/tmp/<project>/chats/session-*.json`, and
+`session-*.jsonl` in newer versions).
 
-Each session is one JSON document that Gemini CLI rewrites whole as the
-session goes on. The project folder is named after the project (with its path
+A `.json` session is one JSON document that Gemini CLI rewrites whole as the
+session goes on. A `.jsonl` session is a header line followed by lines whose
+`$set` replaces fields, `messages` among them (inferred from the two such files
+seen by 2026-12-16, each with a single prompt). The project folder is named after the project (with its path
 in `.project_root`) or, in older versions, by sha256 of the project's path."""
 import hashlib
 import json
@@ -38,12 +41,25 @@ def _text(content):
     return "".join(c.get("text", "") for c in content or [] if isinstance(c, dict))
 
 
+def _load(path):
+    """The session as one document: a .json file as written; a .jsonl file by
+    applying its lines in order (fields, then each line's `$set`)."""
+    if path.suffix != ".jsonl":
+        return json.loads(path.read_text())
+    data = {}
+    for line in path.read_text().splitlines():
+        if line.strip():
+            obj = json.loads(line)
+            data.update(obj["$set"] if isinstance(obj.get("$set"), dict) else obj)
+    return data
+
+
 def gemini_session_to_episodes(path, host=None, machine_id=None, canonical=str, label=None):
     """Yield one episode per Gemini message with prose, paired with the user
     message before it. Tool-call-only messages, info and error lines are not
     episodes; Gemini's reasoning (`thoughts`) stays in `raw`."""
     path = Path(path)
-    data = json.loads(path.read_text())
+    data = _load(path)
     session = data.get("sessionId") or path.stem
     label = label or gemini_label(path.parent.parent)
     prompt, prompt_ts = "", None
@@ -76,7 +92,7 @@ def gemini_session_to_episodes(path, host=None, machine_id=None, canonical=str, 
 
 def _store_raw(db, path, dry_run, host, machine_id, canonical):
     length = ingest_raw(db, path, "gemini", dry_run=dry_run, host=host, machine_id=machine_id,
-                        canonical=canonical, whole=True)
+                        canonical=canonical, whole=path.suffix != ".jsonl")
     if not dry_run:
         trim_raw(db, host, canonical(path), length)
 
@@ -95,7 +111,7 @@ def ingest_gemini_file(db, path, dry_run=False, host=None, machine_id=None, cano
 
 
 def gemini_session_files(root):
-    return sorted(Path(root).glob("*/chats/*.json"))
+    return sorted([*Path(root).glob("*/chats/*.json"), *Path(root).glob("*/chats/*.jsonl")])
 
 
 def gemini_sweep(db, root, since=None, host=None, machine_id=None, canonical=str):

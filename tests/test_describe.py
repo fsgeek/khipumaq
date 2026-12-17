@@ -296,6 +296,7 @@ def test_mcp_exposes_describe_tool_and_returns_the_census():
         "newest",
         "oldest",
         "opt_in",
+        "health",
         "labels",
         "hosts",
     }

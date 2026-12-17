@@ -8,6 +8,7 @@ VIEW = "episodes_search"
 # scope "all" either. A search reaches them only by naming one of these labels.
 CHAT = "episodes_chat"
 CHAT_VIEW = "episodes_chat_search"
+HEALTH = "health"  # per machine and source: did the last sweep read what is on disk; did the backup succeed
 OPT_IN_LABELS = ("claude-ai-chat", "chatgpt-chat")
 # The fix: index conversation (both sides) AND flattened state — not state alone.
 INDEXED_FIELDS = ["user_message", "response", "state_text"]

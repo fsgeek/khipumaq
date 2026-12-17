@@ -12,6 +12,19 @@
 # directories older than 30 days are removed unless dated the 1st of a month.
 set -euo pipefail
 GIT_ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# Report the outcome to khipumaq's health collection, which every machine's
+# startup sentence reads. If the store itself is unreachable this report fails
+# too; a backup silent for 36 hours is reported as a problem on its own.
+STAGE=start
+report() {
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    "$GIT_ROOT/.venv/bin/khipumaq" health --record backup --detail "ok $(date -u +%F)" >/dev/null || true
+  else
+    "$GIT_ROOT/.venv/bin/khipumaq" health --record backup --failed --detail "failed at $STAGE (exit $rc), $(date -u +%F)" >/dev/null || true
+  fi
+}
+trap report EXIT
 CFG="$GIT_ROOT/config/db-config.ini"
 BACKUP_ROOT="${BACKUP_ROOT:-$HOME/backups/llm-memory}"
 REPLICA_ENDPOINT="${REPLICA_ENDPOINT:-tcp://127.0.0.1:8529}"
@@ -28,15 +41,18 @@ DAY=$(date -u +%F)
 DIR="$BACKUP_ROOT/$DAY"
 mkdir -p "$DIR"
 
+STAGE=dump
 echo "[1/4] dump $DB from $PRIMARY -> $DIR"
 arangodump --server.endpoint "$PRIMARY" --server.username "$USER" --server.password "$PW" \
   --server.database "$DB" --output-directory "$DIR" --compress-output true --overwrite true \
   --log.level warning
 
+STAGE=restore
 echo "[2/4] restore into replica $REPLICA_ENDPOINT"
 arangorestore --server.endpoint "$REPLICA_ENDPOINT" --server.username "$USER" --server.password "$PW" \
   --server.database "$DB" --input-directory "$DIR" --overwrite true --log.level warning
 
+STAGE=verify
 echo "[3/4] verify counts"
 PYTHONPATH="$GIT_ROOT" "$GIT_ROOT/.venv/bin/python" - "$HOST" "$PORT" "$DB" "$USER" "$PW" "$REPLICA_ENDPOINT" <<'EOF'
 import sys
@@ -94,11 +110,13 @@ if failed:
     raise SystemExit("VERIFY FAILED: replica content differs from the dump")
 EOF
 
+STAGE=restic
 echo "[4/4] restic -> $RESTIC_REPOSITORY"
 restic snapshots --quiet >/dev/null 2>&1 || restic init
 restic backup "$BACKUP_ROOT" --tag llm-memory --quiet
 restic forget --tag llm-memory --keep-daily 30 --keep-monthly 24 --prune --quiet
 
+STAGE=retention
 # Local retention: 30 days of dailies, plus the 1st of every month.
 find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name '20??-??-??' -mtime +30 ! -name '*-01' \
   -exec rm -rf {} + 2>/dev/null || true

@@ -68,9 +68,14 @@ def test_windows_executables_are_found_in_system32_when_systemd_leaves_them_off_
     assert calls == [(str(system32 / "reg.exe"), "query")]
 
 
-def test_the_sweep_says_when_it_is_on_wsl_but_cannot_reach_windows(monkeypatch, capsys):
-    from khipumaq import cli
+def test_the_sweep_says_when_it_is_on_wsl_but_cannot_reach_windows(monkeypatch, capsys, isolated_database):
+    from uuid import uuid4
+
+    from khipumaq import cli, health
+    db, _ = isolated_database
+    host = f"h-{uuid4().hex[:8]}"
     monkeypatch.setattr(wsl, "windows_profile", lambda: None)
     monkeypatch.setattr(wsl, "on_wsl", lambda: True)
-    cli._sweep_windows(db=None, since=None, host="h")
+    assert cli._sweep_windows(db, since=None, host=host) == {}
     assert "windows: skipped" in capsys.readouterr().out
+    assert any(p.startswith(f"windows on {host}: skipped") for p in health.problems(db))

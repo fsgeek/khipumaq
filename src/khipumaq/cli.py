@@ -32,6 +32,10 @@ def main(argv=None):
     install = sub.add_parser("install", help="wire hooks and the MCP server on this machine")
     install.add_argument("--no-codex", action="store_true", help="skip the Codex hooks")
     sub.add_parser("uninstall", help="remove khipumaq's hooks and MCP entry")
+    health = sub.add_parser("health", help="list the problems the health check recorded (exit 1 if any), or record one")
+    health.add_argument("--record", metavar="SOURCE", help="record this machine's result for SOURCE (e.g. backup)")
+    health.add_argument("--failed", action="store_true", help="with --record: it failed")
+    health.add_argument("--detail", help="with --record: what happened")
     sub.add_parser("codex-hook", help="(run by Codex) detach an ingest of the closing rollout")
     sub.add_parser("claude-hook", help="(run by Claude Code after each turn) detach an ingest of the session")
     args = parser.parse_args(argv)
@@ -55,6 +59,8 @@ def main(argv=None):
 
         print(json.dumps(describe(get_database()), indent=2))
         return 0
+    if args.command == "health":
+        return _health(args)
     if args.command == "sweep":
         return _sweep(everything=args.all)
     if args.command == "claude-hook":
@@ -152,10 +158,45 @@ def _sweep(everything):
     conversations, count = antigravity_sweep(get_database(), agy_root, since=since, host=host, machine_id=read_machine_id())
     emit_ingest_event(kind="sweep-antigravity", label=None, host=host, count=count, source_file=agy_root)
     print(f"sweep: antigravity: {count} episodes from {conversations} conversations under {agy_root}")
-    _sweep_windows(get_database(), since, host)
+    windows = _sweep_windows(get_database(), since, host) or {}
     SWEEP_STATE.parent.mkdir(parents=True, exist_ok=True)
     SWEEP_STATE.write_text(str(started))
+    from khipumaq import wsl
+
+    sources = [("claude", [claude_root], str), ("codex", [codex_home() / "sessions"], str), ("grok", [grok_root], str),
+               ("gemini", [gemini_root], str), ("antigravity", [agy_root], str)]
+    _check_health(get_database(), host, started, sources + [(n, r, wsl.windows_path) for n, r in windows.items()])
     return 0
+
+
+def _check_health(db, host, started, sources):
+    """Was the newest file of each source read? Recorded for every machine's
+    startup sentence, and printed to the sweep's log."""
+    from khipumaq import health
+
+    for name, roots, canonical in sources:
+        doc = health.check_source(db, host, name, roots, before=started, canonical=canonical)
+        if doc is not None:
+            print(f"health: {name}: {'ok' if doc['ok'] else 'NOT READ: ' + doc['detail']}")
+    health.record(db, host, "sweep", True)
+
+
+def _health(args):
+    import socket
+
+    from khipumaq import health
+    from khipumaq.db import get_database
+
+    db = get_database()
+    if args.record:
+        health.record(db, socket.gethostname(), args.record, not args.failed, args.detail)
+        return 0
+    found = health.problems(db)
+    for problem in found:
+        print(problem)
+    if not found:
+        print("khipumaq: no problems recorded")
+    return 1 if found else 0
 
 
 def _sweep_windows(db, since, host):
@@ -165,25 +206,32 @@ def _sweep_windows(db, since, host):
     from khipumaq.ingest import sweep
     from khipumaq.observability import emit_ingest_event
 
+    from khipumaq import health
+
     profile = wsl.windows_profile()
     if profile is None:
         if wsl.on_wsl():  # from late September to 2026-12-16 this was silent, and Windows went unswept
-            print("sweep: windows: skipped, this is WSL but the Windows user profile could not be found "
-                  f"(cmd.exe tried: {wsl.windows_exe("cmd.exe")})")
-        return
+            detail = ("skipped: this is WSL but the Windows user profile could not be found "
+                      f"(cmd.exe tried: {wsl.windows_exe("cmd.exe")})")
+            print(f"sweep: windows: {detail}")
+            health.record(db, host, "windows", False, detail)
+        return {}
+    health.record(db, host, "windows", True)
     machine_id = wsl.windows_machine_id()
-    totals = {}
+    totals, roots = {}, {}
     for claude_root, codex_root, label in wsl.sources(profile):
         result = sweep(db, claude_root, codex_root, since=since, host=host, machine_id=machine_id,
                        canonical=wsl.windows_path, label=label)
         for kind, (files, count) in result.items():
             name = label or f"windows-{kind}"
+            roots.setdefault(name, []).append(claude_root if kind == "claude" else codex_root)
             f0, c0 = totals.get(name, (0, 0))
             totals[name] = (f0 + files, c0 + count)
     for name, (files, count) in totals.items():
         emit_ingest_event(kind=f"sweep-{name}", label=None, host=host, count=count,
                           source_file=wsl.windows_path(profile))
         print(f"sweep: {name}: {count} episodes from {files} files under {wsl.windows_path(profile)}")
+    return roots
 
 
 def _claude_paths():

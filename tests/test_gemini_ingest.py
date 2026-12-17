@@ -158,3 +158,26 @@ def test_the_sweep_command_ingests_gemini_sessions(tmp_path, monkeypatch, capsys
     assert cli.main(["sweep", "--all"]) == 0
     assert get_database().collection(EPISODES).has(next(gemini_session_to_episodes(f))["_key"])
     assert "sweep: gemini: 1 episodes from 1 files" in capsys.readouterr().out
+
+
+def test_the_jsonl_session_format_is_read(tmp_path):
+    """Gemini CLI moved from chats/session-*.json to chats/session-*.jsonl: a header
+    line, then lines whose "$set" replaces fields such as `messages`. The sweep only
+    globbed *.json, so it read none of them; found by khipumaq's health check, 2026-12-16."""
+    sid = str(uuid4())
+    d = tmp_path / "demo" / "chats"
+    d.mkdir(parents=True)
+    (tmp_path / "demo" / ".project_root").write_text("/home/u/projects/demo")
+    f = d / f"session-2026-12-11T20-48-{sid[:8]}.jsonl"
+    header = {"sessionId": sid, "projectHash": "x", "startTime": "2026-12-11T20:48:23Z",
+              "lastUpdated": "2026-12-11T20:48:23Z", "kind": "main"}
+    first = [user("a prompt", "2026-12-11T20:48:24Z", as_list=True)]
+    both = first + [gemini("an answer", "2026-12-11T20:48:30Z")]
+    f.write_text("\n".join(json.dumps(x) for x in (
+        header, {"$set": {"messages": first, "lastUpdated": "2026-12-11T20:48:24Z"}},
+        {"$set": {"messages": both, "lastUpdated": "2026-12-11T20:48:30Z"}})) + "\n")
+    assert f in gemini_session_files(tmp_path)
+    episodes = list(gemini_session_to_episodes(f, host="h"))
+    assert [(e["user_message"], e["response"], e["experiment_label"]) for e in episodes] == [
+        ("a prompt", "an answer", "demo")]
+    assert episodes[0]["session_id"] == sid
