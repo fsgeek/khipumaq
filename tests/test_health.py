@@ -56,4 +56,4 @@ def test_the_startup_sentence_names_problems_and_says_nothing_when_healthy():
     now = datetime(2026, 12, 16, 1, tzinfo=UTC)
     assert "health" not in sentence({**stats, "health": []}, now=now).lower()
     text = sentence({**stats, "health": ["gemini on h: its newest file (x) was never read"]}, now=now)
-    assert "gemini on h: its newest file (x) was never read" in text and "may be missing" in text
+    assert "gemini on h: its newest file (x) was never read" in text and "health check reports problems" in text

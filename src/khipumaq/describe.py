@@ -112,7 +112,7 @@ def sentence(stats, label=None, now=None, person="the user"):
         )
         text += f"; this project is `{label}` ({count:,} episodes)"
     if stats.get("health"):
-        text += (f". Its own health check reports sessions that may be missing: {'; '.join(stats['health'])}. "
+        text += (f". Its own health check reports problems: {'; '.join(stats['health'])}. "
                  f"Tell {person}")
     text += (
         f". It holds {person}'s words and prior assistant responses, not "
