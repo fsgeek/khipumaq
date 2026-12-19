@@ -18,6 +18,8 @@ store is used, kept apart from what it holds.
 Run for dogfooding:  uv run python -m khipumaq.mcp_server   (stdio transport)
 """
 
+from datetime import UTC, datetime
+
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
 
@@ -27,6 +29,7 @@ from khipumaq.describe import describe as _describe
 from khipumaq.describe import instructions as _instructions
 from khipumaq.describe import project_label
 from khipumaq.history import QueryHistory, timed
+from khipumaq.index import EPISODES
 from khipumaq.observability import emit_recall_event, emit_search_event
 from khipumaq.recall import recall as _recall
 from khipumaq.search import search as _search
@@ -48,6 +51,21 @@ def _self_description() -> str:
 
 mcp = FastMCP(SERVER_NAME, instructions=_self_description())
 history = QueryHistory(get_database, project=project_label())
+STARTED = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")  # a Claude Code session starts its server
+
+
+def _this_session(db, label, started):
+    """The calling conversation, if it can be told: the one session in this
+    server's project with a turn since the server started. None when there is
+    no project label (Codex sets none), or zero or several sessions fit, because
+    a wrong guess would hide someone else's conversation (2026-12-19: a reader's
+    own conversation kept coming back as a result for itself)."""
+    if not label:
+        return None
+    ids = list(db.aql.execute(
+        "FOR e IN @@col FILTER e.experiment_label == @label AND e.ts >= @started AND e.session_id != null "
+        "RETURN DISTINCT e.session_id", bind_vars={"@col": EPISODES, "label": label, "started": started}))
+    return ids[0] if len(ids) == 1 else None
 TOP_LABELS = 30  # describe's default: enough to pick a scope, without the long tail
 
 
@@ -73,6 +91,7 @@ def search(
     order: str = "relevance",
     speaker: str = "any",
     group: str = "prompt",
+    include_this_session: bool = False,
     ctx: Context | None = None,
 ) -> dict:
     """Search every prior session's turns: the user's own words and the
@@ -107,10 +126,19 @@ def search(
     automated sessions the prompt was written by another agent). `scope` may
     be a list of project labels. `group="session"` gives one hit per
     conversation, with `session_matches` (count, first, last) and up to 20
-    `same_session_keys`; with `order="oldest"` it traces an idea over time."""
+    `same_session_keys`; with `order="oldest"` it traces an idea over time.
+    Hits carry `links` (URLs in the turn) and `links_after` (URLs in the next
+    three turns), where a paper is often pasted. Related keys are capped at 5,
+    with `same_prompt_more`/`same_session_more` counting the rest. `scope` may
+    list both opt-in archives. When the server can tell which session is
+    calling, that conversation is left out and `searched.excluded_session` says
+    so; `include_this_session=true` keeps it."""
     history.client = _client_info(ctx)
-    result, elapsed = timed(_search, get_database(), query, scope=scope, limit=limit, since=since, until=until,
-                            match=match, offset=offset, order=order, speaker=speaker, group=group)
+    db = get_database()
+    exclude = None if include_this_session else _this_session(db, project_label(), STARTED)
+    result, elapsed = timed(_search, db, query, scope=scope, limit=limit, since=since, until=until,
+                            match=match, offset=offset, order=order, speaker=speaker, group=group,
+                            exclude_session=exclude)
     history.search(query=query, scope=scope, since=since, until=until, limit=limit, result=result, elapsed=elapsed)
     emit_search_event(
         query=query,

@@ -1,6 +1,6 @@
 import re
 
-from khipumaq.index import ANALYZER, CHAT_VIEW, OPT_IN_LABELS, VIEW
+from khipumaq.index import ANALYZER, CHAT, CHAT_VIEW, EPISODES, OPT_IN_LABELS, VIEW
 
 def _any_tokens(fields):
     return " OR ".join(f"doc.{f} IN TOKENS(@q, @analyzer)" for f in fields)
@@ -14,6 +14,7 @@ FOR doc IN @@view
   __SCOPE_FILTER__
   __SINCE_FILTER__
   __UNTIL_FILTER__
+  __EXCLUDE_FILTER__
   LET score = BM25(doc)
   COLLECT unit = __GROUP__
     AGGREGATE best = MAX(score), first = MIN(doc.ts), last = MAX(doc.ts)
@@ -22,10 +23,13 @@ FOR doc IN @@view
   LIMIT @offset, @limit
   LET ranked = (FOR m IN members SORT __MEMBER_ORDER__ RETURN m)
   LET doc = DOCUMENT(ranked[0].id)
+  LET after = doc.session_id == null ? [] : (
+    FOR e IN @@col FILTER e.session_id == doc.session_id AND e.ts > doc.ts SORT e.ts LIMIT @after
+      RETURN CONCAT_SEPARATOR(" ", e.user_message, e.response))
   LET matched = INTERSECTION(TOKENS(@q, @analyzer), TOKENS(
     CONCAT_SEPARATOR(" ", __TEXT_FIELDS__), @analyzer))
   RETURN { _key: doc._key, cycle: doc.cycle, score: best, matched: matched,
-           others: SLICE(ranked[*].k, 1), count: LENGTH(members), first: first, last: last,
+           others: SLICE(ranked[*].k, 1), count: LENGTH(members), first: first, last: last, after: after,
            ts: doc.ts, experiment_label: doc.experiment_label,
            source_file: doc.source_file,
            user_message: doc.user_message, response: doc.response,
@@ -39,6 +43,7 @@ FOR doc IN @@view
   __SCOPE_FILTER__
   __SINCE_FILTER__
   __UNTIL_FILTER__
+  __EXCLUDE_FILTER__
   COLLECT WITH COUNT INTO n
   RETURN n
 """
@@ -60,6 +65,7 @@ FOR doc IN @@view
   __SCOPE_FILTER__
   __SINCE_FILTER__
   __UNTIL_FILTER__
+  __EXCLUDE_FILTER__
   COLLECT WITH COUNT INTO n
   RETURN n
 """
@@ -75,7 +81,23 @@ _GROUPS = {
     "prompt": '(doc.session_id != null AND doc.user_ts != null) ? CONCAT(doc.session_id, "|", doc.user_ts) : doc._id',
     "session": "doc.session_id != null ? doc.session_id : doc._id",
 }
-SESSION_KEYS = 20  # other matching episodes listed per session hit
+RELATED_KEYS = 5  # keys of other replies (or other matching turns of a session) listed per hit
+AFTER_TURNS = 3  # later turns of the same session whose links a hit carries
+
+# A URL ends at whitespace or a closing bracket; trailing sentence punctuation isn't part of it.
+_URL = re.compile(r"https?://[^\s<>\"'`)\]}]+")
+
+
+def _links(*texts, skip=()):
+    """The URLs in `texts`, in order, each once, leaving out `skip`."""
+    seen, out = set(skip), []
+    for text in texts:
+        for url in _URL.findall(text or ""):
+            url = url.rstrip(".,;:!?")
+            if url not in seen:
+                seen.add(url)
+                out.append(url)
+    return out
 
 # How prompts are sorted, then which reply to a prompt is its hit. Time orders
 # put an episode with no timestamp last (AQL sorts null first) and show the
@@ -147,10 +169,16 @@ def _searched(scope, since, until, match="any", offset=0, ignored=(), order="rel
     doesn't say where it looked can't say what it missed. `ignored_terms` are
     query words the analyzer turns into no tokens (punctuation such as "---";
     text_en keeps stopwords): no hit can match them."""
-    excluded = [] if isinstance(scope, str) and scope in OPT_IN_LABELS else sorted(OPT_IN_LABELS)
+    excluded = [] if _opt_in(scope) else sorted(OPT_IN_LABELS)
     return {"scope": scope, "since": since, "until": until, "excluded_labels": excluded,
             "match": match, "order": order, "speaker": speaker, "group": group, "offset": offset,
             "ignored_terms": list(ignored)}
+
+
+def _opt_in(scope):
+    """Whether `scope` names only opt-in archives (one, or a list of them)."""
+    labels = [scope] if isinstance(scope, str) else scope
+    return all(label in OPT_IN_LABELS for label in labels)
 
 
 def _word_stems(db, query):
@@ -162,7 +190,7 @@ def _word_stems(db, query):
 
 
 def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, match="any", offset=0,
-           order="relevance", speaker="any", group="prompt"):
+           order="relevance", speaker="any", group="prompt", exclude_session=None):
     """Search an ArangoSearch view with BM25 ranking. Defaults to the
     conversation-inclusive view (user_message + response + state_text); `view`
     can target another (e.g. a state-only view for controlled comparison).
@@ -185,7 +213,9 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
     `speaker="user"|"assistant"` matches only the prompts or only the
     replies; `scope` may be a list of project labels; `group="session"` makes
     one hit per session, with how many of its episodes matched and when
-    (a ChatGPT desktop instance, 2026-12-16)."""
+    (a ChatGPT desktop instance, 2026-12-16). `exclude_session` leaves one
+    session out, declared in `searched`; hits carry `links`, the URLs in the
+    turn, and `links_after`, those in the next AFTER_TURNS turns."""
     if order not in _ORDERS:
         raise ValueError(f"order must be one of {', '.join(_ORDERS)}, not {order!r}")
     if speaker not in _SPEAKERS:
@@ -194,11 +224,12 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
         raise ValueError(f"group must be one of {', '.join(_GROUPS)}, not {group!r}")
     if not isinstance(scope, str):
         scope = list(scope)
-        if not scope or "all" in scope or any(label in OPT_IN_LABELS for label in scope):
-            raise ValueError("a scope list names one or more project labels; search \"all\" or an opt-in "
-                             f"archive ({', '.join(sorted(OPT_IN_LABELS))}) on its own, not {scope!r}")
+        mixed = any(label in OPT_IN_LABELS for label in scope) and not _opt_in(scope)
+        if not scope or "all" in scope or mixed:
+            raise ValueError("a scope list names project labels, or opt-in archives "
+                             f"({', '.join(sorted(OPT_IN_LABELS))}), not both and not \"all\": {scope!r}")
     fields = _SPEAKERS[speaker]
-    if isinstance(scope, str) and scope in OPT_IN_LABELS and view == VIEW:
+    if _opt_in(scope) and view == VIEW:
         view = CHAT_VIEW
         if view not in [v["name"] for v in db.views()]:  # a store that never imported chats
             return {"total": 0, "total_all": 0, "hits": [],
@@ -208,7 +239,10 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
     stems = _word_stems(db, query)
     searched = _searched(scope, since, until, match, offset, [w for w, t in stems.items() if not t], order,
                          speaker, group)
-    bind_vars = {"@view": view, "q": query, "analyzer": ANALYZER, "limit": limit, "offset": offset}
+    if exclude_session:
+        searched["excluded_session"] = exclude_session
+    bind_vars = {"@view": view, "q": query, "analyzer": ANALYZER, "limit": limit, "offset": offset,
+                 "@col": CHAT if view == CHAT_VIEW else EPISODES, "after": AFTER_TURNS}
     if match == "all":
         tokens = list(dict.fromkeys(t for ts in stems.values() for t in ts))
         if not tokens:
@@ -219,11 +253,11 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
     prompt_order, member_order = _ORDERS[order]
     aql = (_AQL.replace("__MATCH__", condition).replace("__ORDER__", prompt_order).replace("__GROUP__", _GROUPS[group])
            .replace("__TEXT_FIELDS__", ", ".join(f"doc.{f}" for f in fields)))
-    aql = _with_filters(aql.replace("__MEMBER_ORDER__", member_order), bind_vars, scope, since, until)
+    aql = _with_filters(aql.replace("__MEMBER_ORDER__", member_order), bind_vars, scope, since, until, exclude_session)
     cursor = db.aql.execute(aql, bind_vars=bind_vars)
     count_vars = _condition_vars(condition, bind_vars) | {"@view": view}
     total = next(db.aql.execute(_with_filters(_COUNT_MATCHES.replace("__MATCH__", condition), count_vars,
-                                              scope, since, until), bind_vars=count_vars))
+                                              scope, since, until, exclude_session), bind_vars=count_vars))
     hits = []
     for doc in cursor:
         field = _matched_field(doc, query, fields)
@@ -241,21 +275,27 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
                 "matched_terms": [w for w, t in stems.items() if t and set(t) <= set(doc["matched"])],
                 "snippet": snippet,
         }
+        # A paper or file is often linked a turn or two after it was discussed (2026-12-19).
+        links = _links(doc.get("user_message"), doc.get("response"))
+        for name, found in (("links", links), ("links_after", _links(*doc["after"], skip=links))):
+            if found:
+                hit[name] = found[:RELATED_KEYS]
+                if len(found) > RELATED_KEYS:
+                    hit[f"{name}_more"] = len(found) - RELATED_KEYS
+        # One hit per prompt (its other replies) or per session (its other matching turns):
+        # a few keys for recall and a count of the rest, so keys don't crowd out snippets.
+        kind = "session" if group == "session" else "prompt"
         if group == "session":
-            # One hit per session: the episode its order picks, how many matched and when,
-            # and up to SESSION_KEYS of the others for recall.
             hit["session_matches"] = {"count": doc["count"], "first": doc["first"], "last": doc["last"]}
-            hit["same_session_keys"] = doc["others"][:SESSION_KEYS]
-        else:
-            # Other replies to the same prompt in the same session: one hit
-            # per prompt, the rest still reachable by recall.
-            hit["same_prompt_keys"] = doc["others"]
+        hit[f"same_{kind}_keys"] = doc["others"][:RELATED_KEYS]
+        if len(doc["others"]) > RELATED_KEYS:
+            hit[f"same_{kind}_more"] = len(doc["others"]) - RELATED_KEYS
         hits.append(hit)
     searched["next_offset"] = offset + len(hits)
     if searched["excluded_labels"] and view == VIEW:
         searched["opt_in_matches"] = _opt_in_matches(db, condition, bind_vars, since, until)
     return {"total": total,
-            "total_all": _count_all(db, query, view, scope, since, until, fields),
+            "total_all": _count_all(db, query, view, scope, since, until, fields, exclude_session),
             "hits": hits,
             "searched": searched}
 
@@ -287,7 +327,7 @@ def _opt_in_matches(db, condition, bind_vars, since, until):
     return counts
 
 
-def _with_filters(aql, bind_vars, scope, since, until):
+def _with_filters(aql, bind_vars, scope, since, until, exclude_session=None):
     filters = {
         # Opt-in labels live in their own view; the NOT IN is a second layer for one misfiled in this one.
         "__SCOPE_FILTER__": (
@@ -297,6 +337,7 @@ def _with_filters(aql, bind_vars, scope, since, until):
         ),
         "__SINCE_FILTER__": ("FILTER doc.ts >= @since", "since", since),
         "__UNTIL_FILTER__": ("FILTER doc.ts < @until", "until", until),
+        "__EXCLUDE_FILTER__": ("FILTER doc.session_id != @exclude_session", "exclude_session", exclude_session),
     }
     for marker, (clause, name, value) in filters.items():
         if value is None:
@@ -316,7 +357,7 @@ def _all_tokens(tokens, bind_vars, fields=_FIELDS):
     return " AND ".join(clauses)
 
 
-def _count_all(db, query, view, scope, since, until, fields=_FIELDS):
+def _count_all(db, query, view, scope, since, until, fields=_FIELDS, exclude_session=None):
     """How many episodes hold every word of the query, each in any field
     (A26). `total` counts episodes holding any word, so for the usual query,
     a handful of keywords, it measures the commonest word: "ubuntu26-test"
@@ -328,5 +369,5 @@ def _count_all(db, query, view, scope, since, until, fields=_FIELDS):
         return 0
     bind_vars = {"@view": view, "analyzer": ANALYZER}
     aql = _with_filters(_COUNT_ALL.replace("__ALL_TOKENS__", _all_tokens(tokens, bind_vars, fields)), bind_vars, scope,
-                       since, until)
+                       since, until, exclude_session)
     return next(db.aql.execute(aql, bind_vars=bind_vars))

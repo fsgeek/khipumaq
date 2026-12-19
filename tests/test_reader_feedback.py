@@ -273,3 +273,97 @@ def test_group_session_gives_one_hit_per_conversation_in_time_order(stored_episo
     assert "same_session_keys" not in search(db, w, scope="t")["hits"][0]
     with pytest.raises(ValueError, match="group"):
         search(db, w, group="day")
+
+
+# A ChatGPT desktop instance re-finding a paper (shared by Tony 2026-12-19): the link was two
+# turns after the hit; related keys crowded out snippets; the current conversation came back
+# as a result for itself; both chat archives couldn't be searched in one call.
+
+def test_hits_carry_the_links_in_the_turn_and_in_the_turns_just_after(stored_episode):
+    from khipumaq.db import get_database
+    w, s = _word(), f"s-{uuid4()}"
+    hit = stored_episode(session_id=s, user_ts="2026-12-18T10:00:00Z", ts="2026-12-18T10:00:05Z",
+                         user_message=f"that {w} paper, see https://example.org/a.", response="which one?",
+                         experiment_label="t")
+    stored_episode(session_id=s, user_ts="2026-12-18T10:02:00Z", ts="2026-12-18T10:02:05Z",
+                   user_message="abstract pasted", response="got it", experiment_label="t")
+    stored_episode(session_id=s, user_ts="2026-12-18T10:03:00Z", ts="2026-12-18T10:03:05Z",
+                   user_message="here: https://arxiv.org/abs/2612.00001 (and https://example.org/a)",
+                   response="thanks", experiment_label="t")
+    plain = stored_episode(user_message=f"{w} without links", response="none", experiment_label="t",
+                           ts="2026-01-01T00:00:00Z")
+    hits = {h["key"]: h for h in search(get_database(), w, scope="t")["hits"]}
+    assert hits[hit["_key"]]["links"] == ["https://example.org/a"]
+    assert hits[hit["_key"]]["links_after"] == ["https://arxiv.org/abs/2612.00001"]
+    assert "links" not in hits[plain["_key"]] and "links_after" not in hits[plain["_key"]]
+
+
+def test_related_keys_are_capped_with_a_count_of_the_rest(stored_episode):
+    from khipumaq.db import get_database
+    from khipumaq.search import RELATED_KEYS
+    w, s = _word(), f"s-{uuid4()}"
+    for n in range(RELATED_KEYS + 3):
+        stored_episode(session_id=s, user_ts="2026-12-18T10:00:00Z", ts=f"2026-12-18T10:00:{n:02d}Z",
+                       user_message=f"prompt {w}", response=f"reply {n}", experiment_label="t")
+    hit = search(get_database(), w, scope="t")["hits"][0]
+    assert len(hit["same_prompt_keys"]) == RELATED_KEYS and hit["same_prompt_more"] == 2
+    session = search(get_database(), w, scope="t", group="session")["hits"][0]
+    assert len(session["same_session_keys"]) == RELATED_KEYS and session["same_session_more"] == 2
+
+
+def test_both_chat_archives_can_be_searched_in_one_call(isolated_database):
+    import pytest
+    from khipumaq.db import get_database
+    db, _ = isolated_database
+    ensure_chat_index(db)
+    w = _word()
+    chat = db.collection(index.CHAT)
+    keys = [chat.insert({"experiment_label": label, "ts": "2024-01-01T00:00:00Z", "response": f"{w} idea"})["_key"]
+            for label in ("chatgpt-chat", "claude-ai-chat")]
+    try:
+        result = search(get_database(), w, scope=["chatgpt-chat", "claude-ai-chat"])
+        assert {h["key"] for h in result["hits"]} == set(keys) and result["searched"]["excluded_labels"] == []
+        with pytest.raises(ValueError, match="scope"):
+            search(get_database(), w, scope=["t", "chatgpt-chat"])
+    finally:
+        for k in keys:
+            chat.delete(k)
+
+
+def test_a_named_session_is_left_out_and_the_result_says_so(stored_episode):
+    from khipumaq.db import get_database
+    w, me = _word(), f"s-{uuid4()}"
+    stored_episode(session_id=me, user_ts="2026-12-19T10:00:00Z", ts="2026-12-19T10:00:05Z",
+                   user_message=f"I am searching for {w}", response="ok", experiment_label="t")
+    other = stored_episode(session_id=f"s-{uuid4()}", user_ts="2026-12-01T00:00:00Z", ts="2026-12-01T00:00:05Z",
+                           user_message=f"the real {w}", response="r", experiment_label="t")
+    result = search(get_database(), w, scope="t", exclude_session=me)
+    assert [h["key"] for h in result["hits"]] == [other["_key"]] and result["total"] == 1
+    assert result["searched"]["excluded_session"] == me
+
+
+def test_the_server_names_its_own_session_only_when_one_session_fits(stored_episode):
+    from khipumaq.db import get_database
+    from khipumaq.mcp_server import _this_session
+    label, started = f"lbl-{uuid4().hex[:6]}", "2026-12-19T10:00:00Z"
+    stored_episode(session_id="old", user_ts="2026-12-18T09:00:00Z", ts="2026-12-18T09:00:05Z",
+                   user_message="x", response="y", experiment_label=label)
+    stored_episode(session_id="mine", user_ts="2026-12-19T10:05:00Z", ts="2026-12-19T10:05:05Z",
+                   user_message="x", response="y", experiment_label=label)
+    db = get_database()
+    assert _this_session(db, label, started) == "mine"
+    stored_episode(session_id="another", user_ts="2026-12-19T10:06:00Z", ts="2026-12-19T10:06:05Z",
+                   user_message="x", response="y", experiment_label=label)
+    assert _this_session(db, label, started) is None  # two fit: can't tell, so leave both in
+    assert _this_session(db, None, started) is None
+
+
+def test_links_are_capped_with_a_count_of_the_rest(stored_episode):
+    """Live, one hit carried 22 links, the crowding the reader asked to remove."""
+    from khipumaq.db import get_database
+    from khipumaq.search import RELATED_KEYS
+    w = _word()
+    urls = " ".join(f"https://example.org/{n}" for n in range(RELATED_KEYS + 4))
+    stored_episode(user_message=f"{w} sources: {urls}", response="ok", experiment_label="t", ts="2026-01-01T00:00:00Z")
+    hit = search(get_database(), w, scope="t")["hits"][0]
+    assert hit["links"] == [f"https://example.org/{n}" for n in range(RELATED_KEYS)] and hit["links_more"] == 4
