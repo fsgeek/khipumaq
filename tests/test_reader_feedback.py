@@ -367,3 +367,41 @@ def test_links_are_capped_with_a_count_of_the_rest(stored_episode):
     stored_episode(user_message=f"{w} sources: {urls}", response="ok", experiment_label="t", ts="2026-01-01T00:00:00Z")
     hit = search(get_database(), w, scope="t")["hits"][0]
     assert hit["links"] == [f"https://example.org/{n}" for n in range(RELATED_KEYS)] and hit["links_more"] == 4
+
+
+# The query log (2026-12-21): 129 of 1,117 searches quoted a phrase, which khipumaq ignored.
+# Tony's **Waiter** question: the analyzer drops the markdown, so only a literal check can see it.
+
+def test_a_quoted_phrase_must_appear_as_a_phrase(stored_episode):
+    from khipumaq.db import get_database
+    a, b = _word(), _word()
+    together = stored_episode(response=f"before {a} {b} after", experiment_label="t", ts="2026-01-01T00:00:00Z")
+    apart = stored_episode(response=f"{b} and later {a}", experiment_label="t", ts="2026-01-02T00:00:00Z")
+    result = search(get_database(), f'"{a} {b}"', scope="t")
+    assert [h["key"] for h in result["hits"]] == [together["_key"]]
+    assert result["total"] == result["total_all"] == 1 and result["searched"]["phrases"] == [f"{a} {b}"]
+    assert result["hits"][0]["matched_terms"] == [f"{a} {b}"]
+    assert {h["key"] for h in search(get_database(), f"{a} {b}", scope="t")["hits"]} == {together["_key"], apart["_key"]}
+
+
+def test_a_phrase_is_required_and_other_words_rank(stored_episode):
+    from khipumaq.db import get_database
+    a, b, w = _word(), _word(), _word()
+    both = stored_episode(response=f"{a} {b} with {w}", experiment_label="t", ts="2026-01-01T00:00:00Z")
+    phrase_only = stored_episode(response=f"{a} {b} alone", experiment_label="t", ts="2026-01-02T00:00:00Z")
+    stored_episode(response=f"just {w}", experiment_label="t", ts="2026-01-03T00:00:00Z")
+    result = search(get_database(), f'"{a} {b}" {w}', scope="t")
+    assert [h["key"] for h in result["hits"]] == [both["_key"], phrase_only["_key"]]
+    assert result["total"] == 2 and result["total_all"] == 1
+    assert [h["key"] for h in search(get_database(), f'"{a} {b}" {w}', scope="t", match="all")["hits"]] == [both["_key"]]
+
+
+def test_exact_keeps_only_turns_with_those_characters(stored_episode):
+    from khipumaq.db import get_database
+    w = _word()
+    bold = stored_episode(response=f"**{w}**: the waiter speaks", experiment_label="t", ts="2026-01-01T00:00:00Z")
+    stored_episode(response=f"{w} said plainly", experiment_label="t", ts="2026-01-02T00:00:00Z")
+    result = search(get_database(), w, scope="t", exact=f"**{w}**")
+    assert [h["key"] for h in result["hits"]] == [bold["_key"]]
+    assert result["total"] == result["total_all"] == 1 and result["searched"]["exact"] == f"**{w}**"
+    assert [h["key"] for h in search(get_database(), "", scope="t", exact=f"**{w}**")["hits"]] == [bold["_key"]]

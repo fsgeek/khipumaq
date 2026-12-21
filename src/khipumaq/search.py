@@ -15,6 +15,7 @@ FOR doc IN @@view
   __SINCE_FILTER__
   __UNTIL_FILTER__
   __EXCLUDE_FILTER__
+  __LITERAL_FILTER__
   LET score = BM25(doc)
   COLLECT unit = __GROUP__
     AGGREGATE best = MAX(score), first = MIN(doc.ts), last = MAX(doc.ts)
@@ -44,6 +45,7 @@ FOR doc IN @@view
   __SINCE_FILTER__
   __UNTIL_FILTER__
   __EXCLUDE_FILTER__
+  __LITERAL_FILTER__
   COLLECT WITH COUNT INTO n
   RETURN n
 """
@@ -66,6 +68,7 @@ FOR doc IN @@view
   __SINCE_FILTER__
   __UNTIL_FILTER__
   __EXCLUDE_FILTER__
+  __LITERAL_FILTER__
   COLLECT WITH COUNT INTO n
   RETURN n
 """
@@ -175,6 +178,34 @@ def _searched(scope, since, until, match="any", offset=0, ignored=(), order="rel
             "ignored_terms": list(ignored)}
 
 
+_PHRASE = re.compile(r'"([^"]+)"')
+
+
+def _phrases(query):
+    """Quoted phrases, and the query's other words with every quote removed."""
+    phrases = [p.strip() for p in _PHRASE.findall(query) if p.strip()]
+    return phrases, _PHRASE.sub(" ", query).replace('"', " ")
+
+
+def _phrase_clauses(phrases, bind_vars, fields):
+    """One clause per phrase: its words, in order, in any of `fields`."""
+    clauses = []
+    for i, phrase in enumerate(phrases):
+        bind_vars[f"p{i}"] = phrase
+        clauses.append("(" + " OR ".join(f"PHRASE(doc.{f}, @p{i})" for f in fields) + ")")
+    return clauses
+
+
+def _literal(aql, bind_vars, exact, fields):
+    """Keep only turns whose text holds `exact` character for character: the
+    analyzer drops markup, so **Waiter** and Waiter index alike (2026-12-21)."""
+    if not exact:
+        return aql.replace("  __LITERAL_FILTER__\n", "")
+    bind_vars["exact"] = exact
+    text = ", ".join(f"doc.{f}" for f in fields)
+    return aql.replace("__LITERAL_FILTER__", f'FILTER CONTAINS(CONCAT_SEPARATOR(" ", {text}), @exact)')
+
+
 def _opt_in(scope):
     """Whether `scope` names only opt-in archives (one, or a list of them)."""
     labels = [scope] if isinstance(scope, str) else scope
@@ -190,7 +221,7 @@ def _word_stems(db, query):
 
 
 def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, match="any", offset=0,
-           order="relevance", speaker="any", group="prompt", exclude_session=None):
+           order="relevance", speaker="any", group="prompt", exclude_session=None, exact=None):
     """Search an ArangoSearch view with BM25 ranking. Defaults to the
     conversation-inclusive view (user_message + response + state_text); `view`
     can target another (e.g. a state-only view for controlled comparison).
@@ -215,7 +246,9 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
     one hit per session, with how many of its episodes matched and when
     (a ChatGPT desktop instance, 2026-12-16). `exclude_session` leaves one
     session out, declared in `searched`; hits carry `links`, the URLs in the
-    turn, and `links_after`, those in the next AFTER_TURNS turns."""
+    turn, and `links_after`, those in the next AFTER_TURNS turns. Text in
+    double quotes must appear as a phrase; other words keep `match`'s meaning.
+    `exact` keeps only turns containing those characters, markup included."""
     if order not in _ORDERS:
         raise ValueError(f"order must be one of {', '.join(_ORDERS)}, not {order!r}")
     if speaker not in _SPEAKERS:
@@ -229,6 +262,9 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
             raise ValueError("a scope list names project labels, or opt-in archives "
                              f"({', '.join(sorted(OPT_IN_LABELS))}), not both and not \"all\": {scope!r}")
     fields = _SPEAKERS[speaker]
+    if not query.strip() and exact:
+        query = exact
+    phrases, words = _phrases(query)
     if _opt_in(scope) and view == VIEW:
         view = CHAT_VIEW
         if view not in [v["name"] for v in db.views()]:  # a store that never imported chats
@@ -236,32 +272,51 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
                     "searched": {**_searched(scope, since, until, match, offset, order=order, speaker=speaker,
                                              group=group),
                                  "next_offset": offset}}
-    stems = _word_stems(db, query)
-    searched = _searched(scope, since, until, match, offset, [w for w, t in stems.items() if not t], order,
-                         speaker, group)
-    if exclude_session:
-        searched["excluded_session"] = exclude_session
-    bind_vars = {"@view": view, "q": query, "analyzer": ANALYZER, "limit": limit, "offset": offset,
+    stems = _word_stems(db, words)
+    phrase_tokens = next(db.aql.execute("RETURN (FOR p IN @p RETURN TOKENS(p, @a))",
+                                        bind_vars={"p": phrases, "a": ANALYZER})) if phrases else []
+    ignored = [w for w, t in stems.items() if not t] + [p for p, t in zip(phrases, phrase_tokens) if not t]
+    phrases = [p for p, t in zip(phrases, phrase_tokens) if t]
+    searched = _searched(scope, since, until, match, offset, ignored, order, speaker, group)
+    for name, value in (("phrases", phrases), ("exact", exact), ("excluded_session", exclude_session)):
+        if value:
+            searched[name] = value
+    bind_vars = {"@view": view, "q": words, "analyzer": ANALYZER, "limit": limit, "offset": offset,
                  "@col": CHAT if view == CHAT_VIEW else EPISODES, "after": AFTER_TURNS}
-    if match == "all":
-        tokens = list(dict.fromkeys(t for ts in stems.values() for t in ts))
-        if not tokens:
-            return {"total": 0, "total_all": 0, "hits": [], "searched": {**searched, "next_offset": offset}}
-        condition = _all_tokens(tokens, bind_vars, fields)
+    tokens = list(dict.fromkeys(t for ts in stems.values() for t in ts))
+    required = _phrase_clauses(phrases, bind_vars, fields)
+    if not tokens and not required:
+        return {"total": 0, "total_all": 0, "hits": [], "searched": {**searched, "next_offset": offset}}
+    every_word = _all_tokens(tokens, bind_vars, fields) if tokens else None
+    # Every phrase is required. With match="any" the other words only add to the score:
+    # a matched phrase satisfies the OR, and a word present still counts toward BM25.
+    if not required:
+        condition = every_word if match == "all" else _any_tokens(fields)
+    elif not tokens:
+        condition = " AND ".join(required)
+    elif match == "all":
+        condition = " AND ".join(required + [f"({every_word})"])
     else:
-        condition = _any_tokens(fields)
+        condition = " AND ".join(required) + f" AND ({' OR '.join(required)} OR {_any_tokens(fields)})"
+    all_condition = " AND ".join(required + ([f"({every_word})"] if every_word else []))
     prompt_order, member_order = _ORDERS[order]
     aql = (_AQL.replace("__MATCH__", condition).replace("__ORDER__", prompt_order).replace("__GROUP__", _GROUPS[group])
            .replace("__TEXT_FIELDS__", ", ".join(f"doc.{f}" for f in fields)))
-    aql = _with_filters(aql.replace("__MEMBER_ORDER__", member_order), bind_vars, scope, since, until, exclude_session)
-    cursor = db.aql.execute(aql, bind_vars=bind_vars)
+    # AQL rejects unused bind variables: the all-words clause is built for total_all even
+    # when the ranking condition doesn't use it.
+    main_vars = {k: v for k, v in bind_vars.items() if not re.fullmatch(r"[tp]\d+", k) or f"@{k}" in condition}
+    aql = _with_filters(aql.replace("__MEMBER_ORDER__", member_order), main_vars, scope, since, until, exclude_session)
+    aql = _literal(aql, main_vars, exact, fields)
+    cursor = db.aql.execute(aql, bind_vars=main_vars)
     count_vars = _condition_vars(condition, bind_vars) | {"@view": view}
-    total = next(db.aql.execute(_with_filters(_COUNT_MATCHES.replace("__MATCH__", condition), count_vars,
-                                              scope, since, until, exclude_session), bind_vars=count_vars))
+    count_aql = _with_filters(_COUNT_MATCHES.replace("__MATCH__", condition), count_vars, scope, since, until,
+                              exclude_session)
+    total = next(db.aql.execute(_literal(count_aql, count_vars, exact, fields), bind_vars=count_vars))
+    text_query = " ".join([words, *phrases, exact or ""])
     hits = []
     for doc in cursor:
-        field = _matched_field(doc, query, fields)
-        snippet = _snippet(doc.get(field) or "", query) if field else ""
+        field = _matched_field(doc, text_query, fields)
+        snippet = _snippet(doc.get(field) or "", text_query) if field else ""
         hit = {
                 "key": doc["_key"],
                 "cycle": doc["cycle"],
@@ -272,7 +327,7 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
                 "experiment_label": doc.get("experiment_label"),
                 "source_file": doc.get("source_file"),
                 "matched_field": field,
-                "matched_terms": [w for w, t in stems.items() if t and set(t) <= set(doc["matched"])],
+                "matched_terms": phrases + [w for w, t in stems.items() if t and set(t) <= set(doc["matched"])],
                 "snippet": snippet,
         }
         # A paper or file is often linked a turn or two after it was discussed (2026-12-19).
@@ -295,7 +350,8 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
     if searched["excluded_labels"] and view == VIEW:
         searched["opt_in_matches"] = _opt_in_matches(db, condition, bind_vars, since, until)
     return {"total": total,
-            "total_all": _count_all(db, query, view, scope, since, until, fields, exclude_session),
+            "total_all": _count_all(db, view, scope, since, until, all_condition, bind_vars, exclude_session,
+                                    exact, fields),
             "hits": hits,
             "searched": searched}
 
@@ -357,17 +413,16 @@ def _all_tokens(tokens, bind_vars, fields=_FIELDS):
     return " AND ".join(clauses)
 
 
-def _count_all(db, query, view, scope, since, until, fields=_FIELDS, exclude_session=None):
+def _count_all(db, view, scope, since, until, condition, bind_vars, exclude_session=None, exact=None,
+               fields=_FIELDS):
     """How many episodes hold every word of the query, each in any field
     (A26). `total` counts episodes holding any word, so for the usual query,
     a handful of keywords, it measures the commonest word: "ubuntu26-test"
     matched every episode that says "test". Same analyzer, so stemming and
-    stopwords count as they do for ranking."""
-    tokens = list(dict.fromkeys(next(db.aql.execute(
-        "RETURN TOKENS(@q, @analyzer)", bind_vars={"q": query, "analyzer": ANALYZER}))))
-    if not tokens:
+    stopwords count as they do for ranking. Every quoted phrase counts as one
+    more thing to hold. `condition` is that conjunction, built by search()."""
+    if not condition:
         return 0
-    bind_vars = {"@view": view, "analyzer": ANALYZER}
-    aql = _with_filters(_COUNT_ALL.replace("__ALL_TOKENS__", _all_tokens(tokens, bind_vars, fields)), bind_vars, scope,
-                       since, until, exclude_session)
-    return next(db.aql.execute(aql, bind_vars=bind_vars))
+    vars_ = _condition_vars(condition, bind_vars) | {"@view": view}
+    aql = _with_filters(_COUNT_ALL.replace("__ALL_TOKENS__", condition), vars_, scope, since, until, exclude_session)
+    return next(db.aql.execute(_literal(aql, vars_, exact, fields), bind_vars=vars_))

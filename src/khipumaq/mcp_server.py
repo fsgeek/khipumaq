@@ -92,6 +92,7 @@ def search(
     speaker: str = "any",
     group: str = "prompt",
     include_this_session: bool = False,
+    exact: str | None = None,
     ctx: Context | None = None,
 ) -> dict:
     """Search every prior session's turns: the user's own words and the
@@ -132,13 +133,16 @@ def search(
     with `same_prompt_more`/`same_session_more` counting the rest. `scope` may
     list both opt-in archives. When the server can tell which session is
     calling, that conversation is left out and `searched.excluded_session` says
-    so; `include_this_session=true` keeps it."""
+    so; `include_this_session=true` keeps it. Text in double quotes must
+    appear as a phrase ("as an AI"); unquoted words keep `match`'s meaning.
+    `exact` keeps only turns containing those characters, markup included
+    (`exact="**Waiter**"`); the words are matched without punctuation."""
     history.client = _client_info(ctx)
     db = get_database()
     exclude = None if include_this_session else _this_session(db, project_label(), STARTED)
     result, elapsed = timed(_search, db, query, scope=scope, limit=limit, since=since, until=until,
                             match=match, offset=offset, order=order, speaker=speaker, group=group,
-                            exclude_session=exclude)
+                            exclude_session=exclude, exact=exact)
     history.search(query=query, scope=scope, since=since, until=until, limit=limit, result=result, elapsed=elapsed)
     emit_search_event(
         query=query,
