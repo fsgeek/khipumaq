@@ -12,7 +12,7 @@ from collections import Counter
 from pathlib import Path
 
 from khipumaq.index import EPISODES
-from khipumaq.ingest import ingest_raw, label_from_path, trim_raw
+from khipumaq.ingest import ingest_raw, label_from_path, trim_raw, with_typed
 
 _PROJECT_PATH = re.compile(
     r"/home/[^/\s\"']+/projects/[A-Za-z0-9._-]+"
@@ -131,6 +131,6 @@ def antigravity_sweep(db, root, since=None, host=None, machine_id=None, canonica
         for f in _conversation_files(d):
             _store_raw(db, f, host, machine_id, canonical)
         for episode in antigravity_session_to_episodes(d, host, machine_id, canonical, workspaces):
-            col.insert(episode, overwrite=True)
+            col.insert(with_typed(episode), overwrite=True)
             count += 1
     return (len(conversations), count)

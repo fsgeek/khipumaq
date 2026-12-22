@@ -2,8 +2,22 @@ import re
 
 from khipumaq.index import ANALYZER, CHAT, CHAT_VIEW, EPISODES, OPT_IN_LABELS, VIEW
 
+def _on(field, make):
+    """A SEARCH clause for `field`. The pseudo-field user_typed exists only where a
+    paste was marked; elsewhere the whole prompt was typed (or can't be told)."""
+    if field != "user_typed":
+        return make(field)
+    return f"((doc.has_paste == true AND {make('user_typed')}) OR (NOT (doc.has_paste == true) AND {make('user_message')}))"
+
+
+def _text(fields):
+    """AQL expressions for the text of `fields`, user_typed falling back to the prompt."""
+    return ", ".join("(doc.has_paste == true ? doc.user_typed : doc.user_message)" if f == "user_typed"
+                     else f"doc.{f}" for f in fields)
+
+
 def _any_tokens(fields):
-    return " OR ".join(f"doc.{f} IN TOKENS(@q, @analyzer)" for f in fields)
+    return " OR ".join(_on(f, lambda x: f"doc.{x} IN TOKENS(@q, @analyzer)") for f in fields)
 
 _AQL = """
 FOR doc IN @@view
@@ -34,7 +48,7 @@ FOR doc IN @@view
            ts: doc.ts, experiment_label: doc.experiment_label,
            source_file: doc.source_file,
            user_message: doc.user_message, response: doc.response,
-           state_text: doc.state_text }
+           state_text: doc.state_text, user_typed: doc.user_typed, has_paste: doc.has_paste }
 """
 
 _COUNT_MATCHES = """
@@ -77,7 +91,10 @@ _FIELDS = ("response", "user_message", "state_text")
 
 # Whose words a search matches. "user" is the turn's prompt: Tony in his own
 # sessions, but another agent in subagent and automated ones.
-_SPEAKERS = {"any": _FIELDS, "user": ("user_message",), "assistant": ("response", "state_text")}
+_SPEAKERS = {"any": _FIELDS, "user": ("user_message",), "typed": ("user_typed",),
+             "assistant": ("response", "state_text")}
+PASTE_MARKING = ("pastes are marked only in Claude Code sessions since 2026-09-20; elsewhere typed and pasted "
+                 "text can't be told apart (each hit says typed_known)")
 
 # What one hit stands for: a prompt (its replies are one hit), or a whole session.
 _GROUPS = {
@@ -192,7 +209,7 @@ def _phrase_clauses(phrases, bind_vars, fields):
     clauses = []
     for i, phrase in enumerate(phrases):
         bind_vars[f"p{i}"] = phrase
-        clauses.append("(" + " OR ".join(f"PHRASE(doc.{f}, @p{i})" for f in fields) + ")")
+        clauses.append("(" + " OR ".join(_on(f, lambda x, i=i: f"PHRASE(doc.{x}, @p{i})") for f in fields) + ")")
     return clauses
 
 
@@ -202,8 +219,25 @@ def _literal(aql, bind_vars, exact, fields):
     if not exact:
         return aql.replace("  __LITERAL_FILTER__\n", "")
     bind_vars["exact"] = exact
-    text = ", ".join(f"doc.{f}" for f in fields)
-    return aql.replace("__LITERAL_FILTER__", f'FILTER CONTAINS(CONCAT_SEPARATOR(" ", {text}), @exact)')
+    return aql.replace("__LITERAL_FILTER__", f'FILTER CONTAINS(CONCAT_SEPARATOR(" ", {_text(fields)}), @exact)')
+
+
+def _coverage(db, labels, since, until):
+    """For each opt-in archive whose dates lie wholly outside the window, say so:
+    a zero count from an archive that ends before `since` rules nothing out
+    (fsgeek.ca's steward, 2026-12-21: chatgpt-chat ends 2026-10-04)."""
+    if not (since or until) or not labels or not db.has_collection(CHAT):
+        return {}
+    out = {}
+    for label, first, last in db.aql.execute(
+            "FOR d IN @@c FILTER d.experiment_label IN @labels COLLECT label = d.experiment_label "
+            "AGGREGATE first = MIN(d.ts), last = MAX(d.ts) RETURN [label, first, last]",
+            bind_vars={"@c": CHAT, "labels": list(labels)}):
+        if since and last and last < since:
+            out[label] = f"ends {last[:10]}, before the window"
+        elif until and first and first >= until:
+            out[label] = f"begins {first[:10]}, after the window"
+    return out
 
 
 def _opt_in(scope):
@@ -278,6 +312,11 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
     ignored = [w for w, t in stems.items() if not t] + [p for p, t in zip(phrases, phrase_tokens) if not t]
     phrases = [p for p, t in zip(phrases, phrase_tokens) if t]
     searched = _searched(scope, since, until, match, offset, ignored, order, speaker, group)
+    if speaker in ("user", "typed"):
+        searched["paste_marking"] = PASTE_MARKING
+    archives = searched["excluded_labels"] or ([scope] if isinstance(scope, str) else scope)
+    if coverage := _coverage(db, archives if _opt_in(archives) else [], since, until):
+        searched["coverage"] = coverage
     for name, value in (("phrases", phrases), ("exact", exact), ("excluded_session", exclude_session)):
         if value:
             searched[name] = value
@@ -301,7 +340,7 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
     all_condition = " AND ".join(required + ([f"({every_word})"] if every_word else []))
     prompt_order, member_order = _ORDERS[order]
     aql = (_AQL.replace("__MATCH__", condition).replace("__ORDER__", prompt_order).replace("__GROUP__", _GROUPS[group])
-           .replace("__TEXT_FIELDS__", ", ".join(f"doc.{f}" for f in fields)))
+           .replace("__TEXT_FIELDS__", _text(fields)))
     # AQL rejects unused bind variables: the all-words clause is built for total_all even
     # when the ranking condition doesn't use it.
     main_vars = {k: v for k, v in bind_vars.items() if not re.fullmatch(r"[tp]\d+", k) or f"@{k}" in condition}
@@ -315,6 +354,8 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
     text_query = " ".join([words, *phrases, exact or ""])
     hits = []
     for doc in cursor:
+        if not doc.get("has_paste"):
+            doc["user_typed"] = doc.get("user_message")  # nothing marked as pasted
         field = _matched_field(doc, text_query, fields)
         snippet = _snippet(doc.get(field) or "", text_query) if field else ""
         hit = {
@@ -330,6 +371,9 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
                 "matched_terms": phrases + [w for w, t in stems.items() if t and set(t) <= set(doc["matched"])],
                 "snippet": snippet,
         }
+        if speaker == "typed":  # whether "typed" is known, or just "not marked as pasted"
+            hit["typed_known"] = bool(doc.get("has_paste")) or (
+                ".claude" in (doc.get("source_file") or "") and (doc.get("ts") or "") >= "2026-09-20")
         # A paper or file is often linked a turn or two after it was discussed (2026-12-19).
         links = _links(doc.get("user_message"), doc.get("response"))
         for name, found in (("links", links), ("links_after", _links(*doc["after"], skip=links))):
@@ -409,7 +453,7 @@ def _all_tokens(tokens, bind_vars, fields=_FIELDS):
     clauses = []
     for i, token in enumerate(tokens):
         bind_vars[f"t{i}"] = token
-        clauses.append("(" + " OR ".join(f"doc.{f} == @t{i}" for f in fields) + ")")
+        clauses.append("(" + " OR ".join(_on(f, lambda x, i=i: f"doc.{x} == @t{i}") for f in fields) + ")")
     return " AND ".join(clauses)
 
 

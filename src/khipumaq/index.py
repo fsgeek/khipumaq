@@ -11,7 +11,9 @@ CHAT_VIEW = "episodes_chat_search"
 HEALTH = "health"  # per machine and source: did the last sweep read what is on disk; did the backup succeed
 OPT_IN_LABELS = ("claude-ai-chat", "chatgpt-chat")
 # The fix: index conversation (both sides) AND flattened state — not state alone.
-INDEXED_FIELDS = ["user_message", "response", "state_text"]
+# user_typed: user_message without the pastes a transcript marks (see ingest.with_typed);
+# has_paste is set beside it, so an empty user_typed still counts as "nothing typed".
+INDEXED_FIELDS = ["user_message", "response", "state_text", "user_typed"]
 ANALYZER = "text_en"  # built-in: tokenize, lowercase, stem (no stopword list: "the" is a token) -> BM25
 
 
@@ -19,7 +21,7 @@ def _view_properties(collection=None):
     return {
         "links": {
             collection or EPISODES: {
-                "fields": {f: {"analyzers": [ANALYZER]} for f in INDEXED_FIELDS}
+                "fields": {**{f: {"analyzers": [ANALYZER]} for f in INDEXED_FIELDS}, "has_paste": {}}
             }
         }
     }

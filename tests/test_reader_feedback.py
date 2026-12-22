@@ -405,3 +405,61 @@ def test_exact_keeps_only_turns_with_those_characters(stored_episode):
     assert [h["key"] for h in result["hits"]] == [bold["_key"]]
     assert result["total"] == result["total_all"] == 1 and result["searched"]["exact"] == f"**{w}**"
     assert [h["key"] for h in search(get_database(), "", scope="t", exact=f"**{w}**")["hits"]] == [bold["_key"]]
+
+
+# fsgeek.ca's second steward, 2026-12-21: speaker="user" returned text Tony had pasted from
+# ChatGPT as his own words; and opt_in_matches didn't say chatgpt-chat ends before the window.
+
+def _pasted(text, pid="p1"):
+    return f'<pasted_content id="{pid}">{text}</pasted_content id="{pid}">'
+
+
+def test_typed_matches_only_what_the_user_typed_not_what_they_pasted(stored_episode):
+    from khipumaq.db import get_database
+    from khipumaq.ingest import with_typed
+    w = _word()
+    typed = stored_episode(**with_typed({"user_message": f"my own idea: {w}", "response": "ok",
+                                         "experiment_label": "t", "ts": "2026-12-08T19:00:00Z",
+                                         "source_file": "/home/u/.claude/projects/p/s.jsonl"}))
+    pasted = stored_episode(**with_typed({"user_message": f"what ChatGPT said: {_pasted(f'{w} manufactures silence')} thoughts?",
+                                          "response": "ok", "experiment_label": "t", "ts": "2026-12-08T20:00:00Z",
+                                          "source_file": "/home/u/.claude/projects/p/s.jsonl"}))
+    old = stored_episode(user_message=f"{w} from long ago", response="ok", experiment_label="t",
+                         ts="2026-03-01T00:00:00Z", source_file="/home/u/.codex/sessions/r.jsonl")
+    assert pasted["user_typed"] == "what ChatGPT said:  thoughts?" and "user_typed" not in typed
+    db = get_database()
+    result = search(db, w, scope="t", speaker="typed")
+    hits = {h["key"]: h for h in result["hits"]}
+    assert set(hits) == {typed["_key"], old["_key"]} and result["total"] == 2
+    assert hits[typed["_key"]]["typed_known"] is True and hits[old["_key"]]["typed_known"] is False
+    assert "2026-09-20" in result["searched"]["paste_marking"]
+    assert {h["key"] for h in search(db, w, scope="t", speaker="user")["hits"]} == {typed["_key"], pasted["_key"], old["_key"]}
+    assert [h["key"] for h in search(db, f'"{w} manufactures"', scope="t", speaker="typed")["hits"]] == []
+
+
+def test_backfill_marks_pastes_in_episodes_already_stored(stored_episode):
+    from khipumaq.db import get_database
+    from khipumaq.ingest import backfill_typed
+    ep = stored_episode(user_message=f"see {_pasted('quoted words')} and mine", response="r", experiment_label="t",
+                        ts="2026-12-01T00:00:00Z")
+    db = get_database()
+    assert backfill_typed(db) >= 1
+    assert db.collection(index.EPISODES).get(ep["_key"])["user_typed"] == "see  and mine"
+
+
+def test_a_window_outside_an_archive_is_declared(isolated_database):
+    from khipumaq.db import get_database
+    db, _ = isolated_database
+    ensure_chat_index(db)
+    chat = db.collection(index.CHAT)
+    keys = [chat.insert({"experiment_label": "chatgpt-chat", "ts": ts, "response": "an idea"})["_key"]
+            for ts in ("2023-01-30T00:00:00Z", "2026-10-04T14:56:47Z")]
+    try:
+        after = search(get_database(), "idea", since="2026-11-15")["searched"]
+        assert after["coverage"]["chatgpt-chat"] == "ends 2026-10-04, before the window"
+        before = search(get_database(), "idea", until="2022-01-01")["searched"]
+        assert before["coverage"]["chatgpt-chat"] == "begins 2023-01-30, after the window"
+        assert "coverage" not in search(get_database(), "idea", since="2024-01-01")["searched"]
+    finally:
+        for k in keys:
+            chat.delete(k)

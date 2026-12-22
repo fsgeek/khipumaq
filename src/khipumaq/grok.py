@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from khipumaq.index import EPISODES
-from khipumaq.ingest import ingest_raw, label_from_path, trim_raw
+from khipumaq.ingest import ingest_raw, label_from_path, trim_raw, with_typed
 
 # File snapshots taken for rewind (about 1 MB a session) and terminal output
 # are large and say little the transcript does not; locks are empty.
@@ -121,7 +121,7 @@ def ingest_grok_session(db, session_dir, dry_run=False, host=None, machine_id=No
     count = 0
     for episode in grok_session_to_episodes(session_dir, host, machine_id, canonical, label):
         if not dry_run:
-            col.insert(episode, overwrite=True)
+            col.insert(with_typed(episode), overwrite=True)
         count += 1
     return count
 

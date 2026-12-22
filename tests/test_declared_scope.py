@@ -26,7 +26,9 @@ def test_search_declares_what_it_searched_and_what_it_left_out():
     db = get_database()
     ensure_index(db)
     result = search(db, "nothing will match this zzqqxx", since="2026-01-01", until="2026-02-01")
-    assert result["searched"] == {"scope": "all", "since": "2026-01-01", "until": "2026-02-01",
+    # coverage depends on which archive documents other tests left in the suite's store;
+    # test_a_window_outside_an_archive_is_declared checks it.
+    assert {k: v for k, v in result["searched"].items() if k != "coverage"} == {"scope": "all", "since": "2026-01-01", "until": "2026-02-01",
                                   "excluded_labels": sorted(OPT_IN_LABELS),
                                   "match": "any", "order": "relevance", "speaker": "any", "group": "prompt", "offset": 0, "ignored_terms": [], "next_offset": 0,
                                   "opt_in_matches": dict.fromkeys(sorted(OPT_IN_LABELS), 0)}

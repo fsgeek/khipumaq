@@ -13,7 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from khipumaq.index import EPISODES
-from khipumaq.ingest import ingest_raw, label_from_path, label_from_project_dir, trim_raw
+from khipumaq.ingest import ingest_raw, label_from_path, label_from_project_dir, trim_raw, with_typed
 
 
 @lru_cache(maxsize=None)
@@ -105,7 +105,7 @@ def ingest_gemini_file(db, path, dry_run=False, host=None, machine_id=None, cano
     count = 0
     for episode in gemini_session_to_episodes(path, host, machine_id, canonical):
         if not dry_run:
-            col.insert(episode, overwrite=True)
+            col.insert(with_typed(episode), overwrite=True)
         count += 1
     return count
 

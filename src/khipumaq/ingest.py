@@ -17,6 +17,36 @@ _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _LABEL_OVERRIDES = {"yanantin": "yanantin_construction"}
 
 
+
+# Claude Code marks pasted text since 2026-09-20 (<pasted_content id="X">...</pasted_content id="X">).
+_PASTE = re.compile(r'<pasted_content id="([^"]*)">.*?</pasted_content id="\1">', re.S)
+
+
+def with_typed(episode):
+    """Add `user_typed` (the prompt with marked pastes removed) and `has_paste`
+    when the prompt holds a marked paste, so search can tell what the user typed
+    from what they pasted from another model (fsgeek.ca's steward, 2026-12-21:
+    a ChatGPT review came back as Tony's words). Returns the episode."""
+    text = episode.get("user_message")
+    if text and "<pasted_content" in text:
+        typed = _PASTE.sub("", text)
+        if typed != text:
+            episode["user_typed"], episode["has_paste"] = typed, True
+    return episode
+
+
+def backfill_typed(db):
+    """Add user_typed to stored episodes whose prompt holds a marked paste.
+    Returns how many were updated."""
+    col, n = db.collection(EPISODES), 0
+    for doc in db.aql.execute("FOR e IN @@c FILTER CONTAINS(e.user_message, '<pasted_content') "
+                              "RETURN {_key: e._key, user_message: e.user_message, has_paste: e.has_paste}",
+                              bind_vars={"@c": EPISODES}):
+        if not doc.get("has_paste") and "user_typed" in with_typed(doc):
+            col.update({"_key": doc["_key"], "user_typed": doc["user_typed"], "has_paste": True})
+            n += 1
+    return n
+
 def label_from_project_dir(name):
     """Derive the experiment label from a `~/.claude/projects/<name>` directory
     name. Strips the projects prefix, folds worktree dirs into their project,
@@ -324,7 +354,7 @@ def ingest_claude_session(db, path, experiment_label, dry_run=False, host=None, 
         ingest_raw(db, file, "claude", dry_run=dry_run, host=host, machine_id=machine_id, canonical=canonical)
         for episode in claude_session_to_episodes(file, experiment_label, host=host, machine_id=machine_id, canonical=canonical):
             if not dry_run:
-                col.insert(episode, overwrite=True)
+                col.insert(with_typed(episode), overwrite=True)
             count += 1
     return count
 
@@ -349,7 +379,7 @@ def ingest_gateway_file(db, path):
             seq = seq_by_session.get(session, 0)
             seq_by_session[session] = seq + 1
             episode = gateway_record_to_episode(rec, seq=seq, source_file=source)
-            col.insert(episode, overwrite=True)
+            col.insert(with_typed(episode), overwrite=True)
             count += 1
     return count
 
@@ -366,7 +396,7 @@ def ingest_file(db, path):
             if not line:
                 continue
             episode = record_to_episode(json.loads(line), source_file=source)
-            col.insert(episode, overwrite=True)
+            col.insert(with_typed(episode), overwrite=True)
             count += 1
     return count
 
@@ -509,7 +539,7 @@ def ingest_codex_rollout(db, path, experiment_label=None, dry_run=False, host=No
     count = 0
     for episode in codex_rollout_to_episodes(path, experiment_label, host=host, machine_id=machine_id, canonical=canonical):
         if not dry_run:
-            col.insert(episode, overwrite=True)
+            col.insert(with_typed(episode), overwrite=True)
         count += 1
     return count
 

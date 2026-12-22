@@ -124,7 +124,12 @@ def search(
     commonest word (its `matched_terms` will say so).
     `speaker="user"` matches only prompts, `"assistant"` only replies: what
     was asked versus what an assistant said about it (in subagent and
-    automated sessions the prompt was written by another agent). `scope` may
+    automated sessions the prompt was written by another agent).
+    `speaker="typed"` matches only what the user typed, leaving out text they
+    pasted (often another model's words); pastes are marked only in Claude
+    Code sessions since 2026-09-20, and each hit's `typed_known` says whether
+    its source marks them. When `since`/`until` fall outside an opt-in
+    archive's dates, `searched.coverage` says so. `scope` may
     be a list of project labels. `group="session"` gives one hit per
     conversation, with `session_matches` (count, first, last) and up to 20
     `same_session_keys`; with `order="oldest"` it traces an idea over time.
