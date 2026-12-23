@@ -148,7 +148,9 @@ def search(
     result, elapsed = timed(_search, db, query, scope=scope, limit=limit, since=since, until=until,
                             match=match, offset=offset, order=order, speaker=speaker, group=group,
                             exclude_session=exclude, exact=exact)
-    history.search(query=query, scope=scope, since=since, until=until, limit=limit, result=result, elapsed=elapsed)
+    history.search(query=query, scope=scope, since=since, until=until, limit=limit, result=result, elapsed=elapsed,
+                   args={"match": match, "offset": offset, "order": order, "speaker": speaker, "group": group,
+                         "include_this_session": include_this_session, "exact": exact})
     emit_search_event(
         query=query,
         scope=scope,
@@ -178,7 +180,7 @@ def recall(key: str, context: int = 0, around: str | None = None, ctx: Context |
     history.client = _client_info(ctx)
     episode = _recall(get_database(), key, context=context, around=around)
     emit_recall_event(key=key, found=episode is not None)
-    history.recall(key=key, found=episode is not None, around=around)
+    history.recall(key=key, found=episode is not None, around=around, args={"context": context, "around": around})
     return episode
 
 

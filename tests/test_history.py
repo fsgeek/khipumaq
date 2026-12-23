@@ -465,3 +465,14 @@ def test_client_info_is_read_from_the_handshake_and_absent_is_none():
     assert _client_info(ctx) == {"name": "claude-code", "version": "2.1.0"}
     assert _client_info(SimpleNamespace(session=SimpleNamespace(client_params=None))) is None
     assert _client_info(None) is None
+
+
+def test_search_and_recall_record_every_argument_when_given(recorder):
+    """Adoption of each parameter is measurable only if each one is recorded (2026-12-23)."""
+    history, database = recorder
+    history.search(query="q", scope="all", since=None, until=None, limit=5, result={"total": 0, "hits": []},
+                   elapsed=0.01, args={"match": "all", "offset": 10, "exact": "**Wait.**"})
+    history.recall(key="k", found=True, args={"context": 2, "around": None})
+    search_doc, recall_doc = database.collection("queries").documents[-2:]
+    assert search_doc["args"] == {"match": "all", "offset": 10, "exact": "**Wait.**"}
+    assert recall_doc["args"] == {"context": 2, "around": None}

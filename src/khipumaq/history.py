@@ -67,7 +67,7 @@ class QueryHistory:
                 pass
             return None
 
-    def search(self, *, query, scope, since, until, limit, result, elapsed):
+    def search(self, *, query, scope, since, until, limit, result, elapsed, args=None):
         returned = []  # every key, for linking a later recall; only MAX_HITS are stored
 
         def make():
@@ -91,6 +91,9 @@ class QueryHistory:
                 "returned": len(result["hits"]),
                 "hits": hits,
                 "elapsed_ms": round(elapsed * 1000, 1),
+                # Every argument the caller passed, so adoption of each one can be measured
+                # (2026-12-23: match, offset and exact had gone unrecorded).
+                **({"args": args} if args is not None else {}),
             }
 
         key = self._insert(make)
@@ -98,10 +101,10 @@ class QueryHistory:
             for rank, k in enumerate(returned):
                 self._returned[k] = (key, rank)
 
-    def recall(self, *, key, found, around=None):
+    def recall(self, *, key, found, around=None, args=None):
         after, rank = self._returned.get(key, (None, None))
         self._insert(lambda: {"kind": "recall", "key": key, "found": found, "after_search": after, "rank": rank,
-                              "around": around})
+                              "around": around, **({"args": args} if args is not None else {})})
 
     def describe(self):
         self._insert(lambda: {"kind": "describe"})
