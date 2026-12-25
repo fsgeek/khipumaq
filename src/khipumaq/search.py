@@ -307,6 +307,13 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
                                              group=group),
                                  "next_offset": offset}}
     stems = _word_stems(db, words)
+    # A word the caller typed as one unit but the analyzer splits ("theayllu.org", "ubuntu26-test",
+    # a date) is a phrase: its parts must match together, not each on its own (2026-12-25:
+    # "theayllu.org" matched every turn holding "org").
+    if compounds := [w for w, t in stems.items() if len(t) > 1]:
+        phrases = phrases + compounds
+        stems = {w: t for w, t in stems.items() if len(t) <= 1}
+        words = " ".join(stems)
     phrase_tokens = next(db.aql.execute("RETURN (FOR p IN @p RETURN TOKENS(p, @a))",
                                         bind_vars={"p": phrases, "a": ANALYZER})) if phrases else []
     ignored = [w for w, t in stems.items() if not t] + [p for p, t in zip(phrases, phrase_tokens) if not t]

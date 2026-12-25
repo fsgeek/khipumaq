@@ -463,3 +463,16 @@ def test_a_window_outside_an_archive_is_declared(isolated_database):
     finally:
         for k in keys:
             chat.delete(k)
+
+
+def test_a_word_the_analyzer_splits_is_a_phrase(stored_episode):
+    """A candidate steward at theayllu.org, 2026-12-25: "theayllu.org" became "theayllu" OR "org",
+    so eidolon showed 27 matches, all on "org" (usenix.org, sigops.org), with matched_terms []."""
+    from khipumaq.db import get_database
+    name, other = f"{_word()}.org", f"{_word()}.org"
+    right = stored_episode(response=f"see {name} for it", experiment_label="t", ts="2026-01-01T00:00:00Z")
+    stored_episode(response=f"see {other} instead", experiment_label="t", ts="2026-01-02T00:00:00Z")
+    result = search(get_database(), name, scope="t")
+    assert [h["key"] for h in result["hits"]] == [right["_key"]]
+    assert result["hits"][0]["matched_terms"] == [name] and result["searched"]["phrases"] == [name]
+    assert result["total"] == result["total_all"] == 1

@@ -56,21 +56,17 @@ def test_total_all_requires_every_token_across_fields(search_view, other_field):
     assert len(limited["hits"]) == 1
 
 
-def test_total_all_uses_analyzer_to_split_hyphenated_query(search_view):
+def test_a_hyphenated_query_word_must_match_as_a_phrase(search_view):
+    """A26 added total_all because "ubuntu26-test" matched every episode saying "test"; since
+    2026-12-25 a word the analyzer splits is a phrase, so its parts must appear together, in order."""
     db, col, view = search_view
     col.insert({"_key": "partial", "cycle": 1, "response": "test"})
-
-    partial = search(db, "ubuntu26-test", view=view)
-    assert partial["total"] == 1
-    assert partial["total_all"] == 0
-    assert [hit["key"] for hit in partial["hits"]] == ["partial"]
-
-    col.insert({"_key": "both", "cycle": 2,
-                "user_message": "ubuntu26", "response": "test"})
-    both = search(db, "ubuntu26-test", view=view)
-    assert both["total"] == 2
-    assert both["total_all"] == 1
-    assert {hit["key"] for hit in both["hits"]} == {"partial", "both"}
+    col.insert({"_key": "split", "cycle": 2, "user_message": "ubuntu26", "response": "test"})
+    col.insert({"_key": "whole", "cycle": 3, "response": "ran on ubuntu26-test today"})
+    result = search(db, "ubuntu26-test", view=view)
+    assert [hit["key"] for hit in result["hits"]] == ["whole"]
+    assert result["total"] == result["total_all"] == 1
+    assert result["searched"]["phrases"] == ["ubuntu26-test"]
 
 
 @pytest.mark.parametrize("filters, expected_all", [
