@@ -476,3 +476,20 @@ def test_a_word_the_analyzer_splits_is_a_phrase(stored_episode):
     assert [h["key"] for h in result["hits"]] == [right["_key"]]
     assert result["hits"][0]["matched_terms"] == [name] and result["searched"]["phrases"] == [name]
     assert result["total"] == result["total_all"] == 1
+
+
+def test_a_time_ordered_any_word_search_needs_two_words_on_longer_queries(stored_episode):
+    """The Migration steward, 2026-12-25: order="newest" with match="any" returned anything
+    sharing one word, mostly unrelated conversations, some personal."""
+    from khipumaq.db import get_database
+    a, b, c = _word(), _word(), _word()
+    two = stored_episode(response=f"{a} and {b}", experiment_label="t", ts="2026-01-01T00:00:00Z")
+    one = stored_episode(response=f"only {a}", experiment_label="t", ts="2026-01-03T00:00:00Z")
+    other = stored_episode(response=f"just {c}", experiment_label="t", ts="2026-01-02T00:00:00Z")
+    db = get_database()
+    newest = search(db, f"{a} {b} {c}", scope="t", order="newest")
+    assert [h["key"] for h in newest["hits"]] == [two["_key"]] and newest["total"] == 1
+    assert newest["searched"]["min_match"] == 2 and "time order" in newest["searched"]["min_match_reason"]
+    assert len(search(db, f"{a} {b} {c}", scope="t")["hits"]) == 3  # relevance order unchanged
+    assert len(search(db, f"{a} {b} {c}", scope="t", order="newest", min_match=1)["hits"]) == 3
+    assert [h["key"] for h in search(db, f"{a} {b}", scope="t", order="newest")["hits"]] == [one["_key"], two["_key"]]

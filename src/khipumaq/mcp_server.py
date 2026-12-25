@@ -93,6 +93,7 @@ def search(
     group: str = "prompt",
     include_this_session: bool = False,
     exact: str | None = None,
+    min_match: int | None = None,
     ctx: Context | None = None,
 ) -> dict:
     """Search every prior session's turns: the user's own words and the
@@ -141,16 +142,19 @@ def search(
     so; `include_this_session=true` keeps it. Text in double quotes must
     appear as a phrase ("as an AI"); unquoted words keep `match`'s meaning.
     `exact` keeps only turns containing those characters, markup included
-    (`exact="**Waiter**"`); the words are matched without punctuation."""
+    (`exact="**Waiter**"`); the words are matched without punctuation.
+    With a time order, `match="any"` and three or more words, at least two
+    must match (`searched.min_match` says so); `min_match=N` sets the number,
+    and `min_match=1` turns it off."""
     history.client = _client_info(ctx)
     db = get_database()
     exclude = None if include_this_session else _this_session(db, project_label(), STARTED)
     result, elapsed = timed(_search, db, query, scope=scope, limit=limit, since=since, until=until,
                             match=match, offset=offset, order=order, speaker=speaker, group=group,
-                            exclude_session=exclude, exact=exact)
+                            exclude_session=exclude, exact=exact, min_match=min_match)
     history.search(query=query, scope=scope, since=since, until=until, limit=limit, result=result, elapsed=elapsed,
                    args={"match": match, "offset": offset, "order": order, "speaker": speaker, "group": group,
-                         "include_this_session": include_this_session, "exact": exact})
+                         "include_this_session": include_this_session, "exact": exact, "min_match": min_match})
     emit_search_event(
         query=query,
         scope=scope,

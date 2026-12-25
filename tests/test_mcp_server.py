@@ -152,7 +152,7 @@ def test_legacy_tools_acquire_arango_database_lazily(monkeypatch):
     monkeypatch.setattr(
         mcp_server,
         "_search",
-        lambda db, query, *, scope, limit, since, until, match, offset, order, speaker, group, exclude_session, exact: calls.append(
+        lambda db, query, *, scope, limit, since, until, match, offset, order, speaker, group, exclude_session, exact, min_match: calls.append(
             ("search", db, query, scope, limit, since, until)
         )
         or {"total": 1, "hits": [{"key": "search-result"}]},
@@ -199,7 +199,7 @@ def test_search_tool_emits_a_content_free_completed_event(tmp_path, monkeypatch)
     monkeypatch.setattr(
         mcp_server,
         "_search",
-        lambda db, search_query, *, scope, limit, since, until, match, offset, order, speaker, group, exclude_session, exact: search_calls.append(
+        lambda db, search_query, *, scope, limit, since, until, match, offset, order, speaker, group, exclude_session, exact, min_match: search_calls.append(
             (db, search_query, scope, limit, since, until, order)
         )
         or result,

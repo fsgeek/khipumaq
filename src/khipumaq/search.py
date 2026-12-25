@@ -255,7 +255,7 @@ def _word_stems(db, query):
 
 
 def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, match="any", offset=0,
-           order="relevance", speaker="any", group="prompt", exclude_session=None, exact=None):
+           order="relevance", speaker="any", group="prompt", exclude_session=None, exact=None, min_match=None):
     """Search an ArangoSearch view with BM25 ranking. Defaults to the
     conversation-inclusive view (user_message + response + state_text); `view`
     can target another (e.g. a state-only view for controlled comparison).
@@ -282,7 +282,10 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
     session out, declared in `searched`; hits carry `links`, the URLs in the
     turn, and `links_after`, those in the next AFTER_TURNS turns. Text in
     double quotes must appear as a phrase; other words keep `match`'s meaning.
-    `exact` keeps only turns containing those characters, markup included."""
+    `exact` keeps only turns containing those characters, markup included.
+    `min_match=N` requires at least N query words; with a time order, match="any"
+    and three or more words it defaults to 2 (the Migration steward, 2026-12-25),
+    since sorting by time drops the ranking that pushes one-word matches down."""
     if order not in _ORDERS:
         raise ValueError(f"order must be one of {', '.join(_ORDERS)}, not {order!r}")
     if speaker not in _SPEAKERS:
@@ -334,9 +337,20 @@ def search(db, query, scope="all", limit=10, view=VIEW, since=None, until=None, 
     if not tokens and not required:
         return {"total": 0, "total_all": 0, "hits": [], "searched": {**searched, "next_offset": offset}}
     every_word = _all_tokens(tokens, bind_vars, fields) if tokens else None
+    reason = "requested" if min_match else None
+    if min_match is None and match == "any" and order != "relevance" and len(tokens) >= 3:
+        min_match, reason = 2, ("time order with match=\"any\": at least 2 query words must match, because sorting "
+                                "by time drops the ranking that would push one-word matches down; min_match=1 turns "
+                                "this off")
+    some_words = (f"MIN_MATCH({', '.join(_token_clauses(tokens, bind_vars, fields))}, {min_match})"
+                  if match == "any" and min_match and 1 < min_match <= len(tokens) else None)
+    if reason:
+        searched["min_match"], searched["min_match_reason"] = min_match, reason
     # Every phrase is required. With match="any" the other words only add to the score:
     # a matched phrase satisfies the OR, and a word present still counts toward BM25.
-    if not required:
+    if some_words:
+        condition = " AND ".join(required + [f"({some_words})"])
+    elif not required:
         condition = every_word if match == "all" else _any_tokens(fields)
     elif not tokens:
         condition = " AND ".join(required)
@@ -455,13 +469,18 @@ def _with_filters(aql, bind_vars, scope, since, until, exclude_session=None):
     return aql
 
 
-def _all_tokens(tokens, bind_vars, fields=_FIELDS):
-    """The SEARCH condition for "every token, each in any field"."""
+def _token_clauses(tokens, bind_vars, fields=_FIELDS):
+    """One SEARCH clause per token: that token in any of `fields`."""
     clauses = []
     for i, token in enumerate(tokens):
         bind_vars[f"t{i}"] = token
         clauses.append("(" + " OR ".join(_on(f, lambda x, i=i: f"doc.{x} == @t{i}") for f in fields) + ")")
-    return " AND ".join(clauses)
+    return clauses
+
+
+def _all_tokens(tokens, bind_vars, fields=_FIELDS):
+    """The SEARCH condition for "every token, each in any field"."""
+    return " AND ".join(_token_clauses(tokens, bind_vars, fields))
 
 
 def _count_all(db, view, scope, since, until, condition, bind_vars, exclude_session=None, exact=None,
